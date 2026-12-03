@@ -2,9 +2,9 @@
 
   1. GENESI, FILOSOFIA ARCHITETTURALE E PARADIGMA ARX
   ============================================================================
-  ChaCha20 e' un cifrario a flusso (stream cipher) progettato nel 2008 da
-  Daniel J. Bernstein (djb) come evoluzione diretta di Salsa20 e standardizzato
-  dall'IETF nella RFC 8439.
+  ChaCha20 e' un cifrario a flusso (stream cipher),cioe' un generatore deterministico
+  di rumore, progettato nel 2008 da Daniel J. Bernstein (djb) come evoluzione diretta
+  di Salsa20 e standardizzato dall'IETF nella RFC 8439.
   A differenza dei cifrari a blocchi classici basati su reti di sostituzione e
   permutazione (SPN, come AES) o reti di Feistel con S-Box (come DES/Blowfish),
   ChaCha20 appartiene alla famiglia dei cifrari ARX. L'intero arsenale
@@ -104,14 +104,15 @@ Ruolo algebrico di ciascuna primitiva:
 	  standard opachi come Dual_EC_DRBG).
 
  - Chiave a 256 bit (state[4..11]):
-   8 word da 32 bit (32 byte totali). Garantisce una sicurezza di 256 bit
-   contro attacchi brute-force classici e 128 bit contro l'algoritmo
+   8 word da 32 bit (32 byte totali) che leggero' da /dev/urandom. Garantisce una sicurezza di 
+   256 bit contro attacchi brute-force classici e 128 bit contro l'algoritmo
    quantistico di Grover (post-quantum symmetric security).
 
  - Block Counter a 32 bit (state[12]) e Nonce a 96 bit (state[13..15]):
    Nella variante IETF RFC 8439, il contatore occupa 1 word (32 bit) e il
    nonce occupa 3 word (96 bit = 12 byte). Il contatore identifica l'indice
-   progressivo del blocco da 64 byte corrente (0, 1, 2, ...).
+   progressivo del blocco da 64 byte corrente (0 per i bytes 0-63, 1 per i bytes
+   64-127 e cosi' via...).
    (Nota storica: nella specifica originale di Bernstein del 2008, il counter
    era a 64 bit su state[12..13] e il nonce a 64 bit su state[14..15]).
    I Nonce permettono di riutilizzare la stessa chiave su flussi diversi senza 
@@ -141,11 +142,12 @@ Ruolo algebrico di ciascuna primitiva:
 
    Questa coppia (4 colonne + 4 diagonali = 2 round) viene iterata 10 volte,
    per un totale di 20 round (80 esecuzioni del Quarter Round per blocco da
-   64 byte). L'alternanza colonne-diagonali raddoppia la velocita' di
-   diffusione rispetto a Salsa20: in pochissimi round ogni bit di input
-   influenza tutti i 512 bit dello stato. La migliore crittoanalisi nota in
-   letteratura viola ~7-7.25 round con complessita' > 2^250, lasciando un
-   margine di sicurezza superiore a 12 round completi.
+   64 byte), da cui il nome Chacha20. L'alternanza colonne-diagonali raddoppia
+   la velocita' di diffusione rispetto a Salsa20: in pochissimi round ogni bit 
+   di input influenza tutti i 512 bit dello stato, e lo fa in meno round rispetto
+   a Salsa20. La migliore crittoanalisi nota in letteratura viola ~7-7.25 round 
+   su 20 con complessita' > 2^250, lasciando un margine di sicurezza superiore a 
+   12 round completi.
 
 
  5. COSTRUZIONE DI DAVIES-MEYER (FEED-FORWARD) E NON-INVERTIBILITA'
@@ -172,6 +174,8 @@ Ruolo algebrico di ciascuna primitiva:
    unidirezionale (PRF): conoscendo soltanto la somma out[i], non e' possibile
    separare i due addendi pi(state)[i] e state[i], rendendo computazionalmente
    intrattabile risalire alla chiave anche con quantita' arbitrarie di keystream.
+   Per tornare indietro bisognerebbe conoscere contemporaneamente l'input e l'output 
+   della somma modulare.
 
 
  6. LIMITI OPERATIVI: TWO-TIME PAD, LIMITE 256 GiB E MALLEABILITA' (AEAD)
@@ -196,9 +200,10 @@ Ruolo algebrico di ciascuna primitiva:
    esattamente lo stesso bit invertito nel plaintext decifrato (P' = P ^ \Delta).
    Per questo motivo in TLS 1.3, WireGuard e QUIC (HTTP/3) ChaCha20 e' sempre
    accoppiato all'autenticatore polinomiale Poly1305 in modalita' AEAD
-   (ChaCha20-Poly1305, RFC 8439 Sezione 2.8). Nel contesto di un packer ELF
-   come woody_woodpacker, dove l'obiettivo e' la cifratura/offuscamento in
-   RAM senza overhead di tag MAC, ChaCha20 standalone e' la scelta ideale.
+   (Authenticated Encryption with Associated Data, ChaCha20-Poly1305, RFC 8439 Sezione 2.8)
+   Nel contesto di un packer ELF come woody_woodpacker, dove l'obiettivo e' la 
+   cifratura/offuscamento in RAM senza overhead di tag MAC, ChaCha20 standalone 
+   e' la scelta ideale.
 
 
  7. ARCHITETTURA HARDWARE, ENDIANNESS E PARALLELISMO SIMD (AVX2 / AVX-512)
