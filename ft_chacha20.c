@@ -290,7 +290,10 @@ static void ft_chacha_bzero(void *ptr, size_t n)
  */
 static void ft_chacha20_quarter_round(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
 {
-	*a += *b;
+	*a += *b; // il % 2 ^ 32 dell'algoritmo e' implicito nell'uso di variabili unsigned:
+	// lo standard C prevede che per definizione l'overflow degli unsigned non esiste(wrap-around
+	// deterministico),quindi qualsiasi risultato eccedente l'INTMAX 0XFFFFFFFF viene automaticamente 
+	// ridotto di 2 ^ 32 quindi questa riga viene letta dal compilatore come*a = (*a + *b) % 4294967296(& 0XFFFFFFFU)
 	*d = ft_rol32(*d ^ *a, 16);
 	*c += *d;
 	*b = ft_rol32(*b ^ *c, 12);
