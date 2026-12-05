@@ -190,7 +190,9 @@ int main(int c, char **v)
         return 1;
     }
     off_t entry_offset = exec_phdr->p_offset + (off_t)(header->e_entry - exec_phdr->p_vaddr); // entry offset converte e_entry da indirizzo virtuale assoluto in RAM a offset fisico relativo al file sul disco
-    off_t code_page = entry_offset & ~4095;                                                   // code_page risale dall' entrypoint _start all'inizio della pagina da 4096 bytes che contiene l'OEP. Ma l'OEP non e' il primo byte di quella pagina: prima in genere ci sono .init e .plt.
+    // code_page risale dall' entrypoint _start,che sta SEMPRE all'interno della pagina mappata dal segmento ptload eseguibile,
+    // all'inizio della pagina da 4096 bytes che contiene l'OEP. Ma l'OEP non e' il primo byte di quella pagina: prima in genere ci sono .init e .plt.
+    off_t code_page = entry_offset & ~4095;
     // Il valore dell'offset dell'entry point viene arrotondato per difetto al multiplo di 4096 predecente,cioe' gli vengono azzerrati gli ultimi 12 bit
     // Perche' faccio tutto questo? Perche' posso trovarmi di fronte a 3 evenienze diverse:
     // 1) BINARIO MODERNO STANDARD(--rosegment, default su GCC): il linker separa i metadati read-only(che confluiranno nel primo PT_LOAD R--), che finisce in ram mappato nella prima pagina,a partire dall'indirizzo relativo 0x0000,dal
@@ -221,7 +223,8 @@ int main(int c, char **v)
         return 1;
     }
     size_t crypt_len = (size_t)(pt_load_end - crypt_offset);
-
+    uint64_t crypt_vaddr = exec_phdr->p_vaddr + (uint64_t)(crypt_offset - exec_phdr->p_offset);
+    int64_t crypt_delta = (int64_t)crypt_vaddr - (int64_t)stub_vaddr;
     exec_phdr->p_filesz += stub_len; // perche' modifico anche filesz se l'iniezione dello stub e' avvenuta solo nella memoria ram mappata da mmap?
     // perche' io devo creare un NUOVO eseguibile,woody,dove lo stub fisicamente si trova anche sul disco al posto di alcuni degli zeri di padding
     // quando lancero' woody ,il kernel lo carichera' dal disco in ram leggendo l'header elf: filesz dira' al kernel quanti bytes leggere dal disco e copiare
@@ -236,6 +239,105 @@ int main(int c, char **v)
     // piu' ricavarlo dall'header elf,per cui l'unico modo e' che il packer abbia salvato nello stub stesso quale e' l'offset tra lo stub_vaddr e l'OEP(lo _start della libc),cioe' l'oep_delta
     exec_phdr->p_flags |= PF_W; // visto che lo stub dovra' decifrare in RAM i byte del segmento eseguibile (R-X), devo aggiungergli i permessi di scrittura per permettere che cio' avvenga,
     // il kernel genererebbe SIGSEGV in caso contrario
+
+    uint8_t key[32];         // spazio per i 32 bytes della chiave,cioe' 8 word da 4 bytes ciascuna
+    uint8_t nonce[12] = {0}; // 3 word per il nonce,cioe' 12 bytes che in questo caso,non riusando il keystream su eseguibili riversi,sara' riempito da zeri
+    int urand_fd;
+    int k;
+
+    /*
+     * Apertura di /dev/urandom in sola lettura:
+     * /dev/urandom e' un character device virtuale (major 1, minor 9, gestito da
+     * drivers/char/random.c) che interfaccia direttamente il ChaCha20 CSPRNG del
+     * kernel Linux (con algoritmo Fast-Key-Erasure di Bernstein).
+     * A differenza di PRNG deterministici user-space (es. rand/srand, predicibili)
+     * e del vecchio /dev/random pre-5.17 (soggetto a blocchi per starvation),
+     * /dev/urandom non blocca mai una volta inizializzato il pool al boot e
+     * fornisce bit con 256 bit di min-entropy alimentati da jitter degli interrupt
+     * hardware (RDTSC), RDRAND/RDSEED e jitterentropy.
+     */
+    urand_fd = open("/dev/urandom", O_RDONLY);
+    if (urand_fd < 0)
+    {
+        /*
+         * Se open fallisce (es. esaurimento file descriptor EMFILE/ENFILE o
+         * ambiente chroot/container privo di /dev), interrompo subito per evitare
+         * di cifrare il binario con byte spazzatura non inizializzati dello stack.
+         */
+        munmap(mapped, (size_t)end);
+        return 1;
+    }
+
+    /*
+     * Estrazione atomica dei 32 byte (256 bit) di chiave per ChaCha20.
+     * Il kernel Linux garantisce che letture da /dev/urandom fino a 256 byte
+     * siano atomiche e non interrompibili da segnali (EINTR); verifico comunque
+     * che siano stati letti tutti e 32 i byte richiesti.
+     */
+    if (read(urand_fd, key, 32) != 32)
+    {
+        close(urand_fd);
+        munmap(mapped, (size_t)end);
+        return 1;
+    }
+
+    /*
+     * Definizione delle sequenze sentinella (placeholder) da individuare e
+     * sovrascrivere nello stub appena copiato nel codecave (cave_ptr).
+     * Poiche' stub.s viene assemblato staticamente a compile-time (nasm -f bin),
+     * non puo' conoscere in anticipo i parametri specifici del binario target:
+     * - magic_delta (0xBBBBBBBBBBBBBBBB, 8 byte): verra' sostituito con crypt_delta
+     *   (int64_t), ovvero la distanza firmata tra stub_vaddr e crypt_vaddr. A
+     *   runtime lo stub la sommera' al proprio indirizzo effettivo (lea rdi, [rel _start])
+     *   per localizzare in RAM i byte cifrati in modo totalmente ASLR-safe.
+     * - magic_len (0xCCCCCCCCCCCCCCCC, 8 byte): verra' sostituito con crypt_len
+     *   (uint64_t), comunicando allo stub quanti byte decifrare prima del salto all'OEP.
+     * - magic_key (32 byte impostati a 0xDD): corrisponde allo slot riservato in
+     *   fondo allo stub (key: times 32 db 0xDD), in cui vengono iniettati i 32 byte
+     *   della chiave segreta appena estratta da /dev/urandom.
+     */
+    uint64_t magic_delta = 0xBBBBBBBBBBBBBBBBULL;
+    uint64_t magic_len = 0xCCCCCCCCCCCCCCCCULL;
+    uint8_t magic_key[32];
+
+    k = 0;
+    while (k < 32)
+        magic_key[k++] = 0xDD;
+
+    /*
+     * Scansione byte-per-byte dello stub iniettato in cave_ptr per patchare i
+     * placeholder a runtime. Il limite `stub_len - sizeof(uint64_t)` impedisce
+     * letture oltre la fine dello stub durante il confronto delle sentinelle a 64 bit.
+     */
+    i = 0;
+    while (i <= stub_len - sizeof(uint64_t))
+    {
+        if (!ft_memcmp(cave_ptr + i, &magic_delta, sizeof(uint64_t)))
+            ft_memcpy(cave_ptr + i, &crypt_delta, sizeof(int64_t));
+        else if (!ft_memcmp(cave_ptr + i, &magic_len, sizeof(uint64_t)))
+            ft_memcpy(cave_ptr + i, &crypt_len, sizeof(uint64_t));
+        /*
+         * Guardia di confine a 32 byte prima di confrontare magic_key per non
+         * sforare oltre stub_len; al match sovrascrivo i 32 byte 0xDD con key.
+         */
+        if (i <= stub_len - 32 && !ft_memcmp(cave_ptr + i, magic_key, 32))
+            ft_memcpy(cave_ptr + i, key, 32);
+        i++;
+    }
+
+    /* Rilascio del file descriptor di /dev/urandom per evitare FD leak */
+    close(urand_fd);
+
+    printf("key_value: ");
+    k = 0;
+    while (k < 32) // printo i 32 bytes della chiave
+    {
+        printf("%02X", key[k]);
+        k++;
+    }
+    printf("\n");
+    // la funzione e' stata gia' wrappata per usare 0 come counter
+    ft_chacha20_xor((uint8_t *)mapped + crypt_offset, crypt_len, key, nonce);
 
     int output = open("woody", O_CREAT | O_WRONLY | O_TRUNC, 0755); // creo l'eseguibile woody con permessi rwxr-xr-x
     if (output < 0)
