@@ -490,80 +490,65 @@ Possibili alternative all'uso di Xxd:
 
 ## Ontologia della Casualità: TRNG, PRNG e CSPRNG
 
-Una CPU basata su architettura di von Neumann o Harvard è, per costruzione fisica e logica, una **macchina a stati finiti deterministica**: a parità di stato iniziale dei registri, della memoria e degli ingressi, l'esecuzione della medesima sequenza di istruzioni produce invariabilmente lo stesso identico risultato. Nessun algoritmo puramente software può quindi *creare* entropia dal nulla; può soltanto trasformarla, mescolarla o espanderla.
+Una CPU basata su architettura di von Neumann o Harvard è, per costruzione fisica e logica, una macchina a stati finiti deterministica: a parità di stato iniziale dei registri, della memoria e degli ingressi, l'esecuzione della medesima sequenza di istruzioni produce invariabilmente lo stesso identico risultato. Nessun algoritmo puramente software può quindi creare entropia dal nulla; può soltanto trasformarla, mescolarla o espanderla.
 
 In crittografia e ingegneria dei sistemi si distinguono tre classi fondamentali di generatori:
 
-1. **TRNG (*True Random Number Generator*):**
+1. TRNG (True Random Number Generator):
 Dispositivo hardware che estrae bit da fenomeni fisici intrinsecamente stocastici e non deterministici (rumore termico di Johnson-Nyquist nei resistori, rumore shot nei semiconduttori, effetto valanga nelle giunzioni p-n polarizzate inversamente, deriva di fase di oscillatori ad anello metastabili).
-* *Limite operativo:* I bit grezzi prodotti da un sensore fisico presentano quasi sempre **bias statistico** (es. $\Pr[X = 1] = 0.53 \neq 0.5$) e correlazioni temporali dovute a temperatura, tensione di alimentazione o interferenze elettromagnetiche. Richiedono quindi un passaggio di condizionamento (*entropy extractor*, tipicamente una funzione di hash crittografica) e hanno un throughput troppo basso per cifrare flussi dati ad alta velocità.
+* Limite operativo: I bit grezzi prodotti da un sensore fisico presentano quasi sempre bias statistico e correlazioni temporali dovute a temperatura, tensione di alimentazione o interferenze elettromagnetiche. Richiedono quindi un passaggio di condizionamento (entropy extractor, tipicamente una funzione di hash crittografica) e hanno un throughput troppo basso per cifrare flussi dati ad alta velocità.
 
 
-2. **PRNG (*Pseudo-Random Number Generator*):**
-Algoritmo deterministico (es. *Linear Congruential Generator* `LCG`, *Mersenne Twister* `MT19937`, `xorshift`) che, a partire da un valore iniziale (*seed*), genera una sequenza periodica con buone proprietà statistiche di uniformità (test Chi-quadro, test di Diehard).
-* *Inidoneità crittografica:* Un PRNG statistico **non** è crittograficamente sicuro. Osservando una finestra ridotta di output (es. 624 word a 32 bit per `MT19937`), un attaccante può ricostruire l'intero stato interno tramite algebra lineare su $\text{GF}(2)$ e predire sia tutti i valori futuri sia tutti quelli passati.
+2. PRNG (Pseudo-Random Number Generator):
+Algoritmo deterministico (es. Linear Congruential Generator LCG, Mersenne Twister MT19937, xorshift) che, a partire da un valore iniziale (seed), genera una sequenza periodica con buone proprietà statistiche di uniformità (test Chi-quadro, test di Diehard).
+* Inidoneità crittografica: Un PRNG statistico non è crittograficamente sicuro. Osservando una finestra ridotta di output (es. 624 word a 32 bit per MT19937), un attaccante può ricostruire l'intero stato interno tramite algebra lineare su GF(2) e predire sia tutti i valori futuri sia tutti quelli passati.
 
 
-3. **CSPRNG (*Cryptographically Secure Pseudo-Random Number Generator*):**
+3. CSPRNG (Cryptographically Secure Pseudo-Random Number Generator):
 Algoritmo deterministico che espande un seme breve ad alta entropia (tipicamente 256 bit) in un flusso arbitrariamente lungo di bit computazionalmente indistinguibili da una variabile aleatoria uniforme ideale. Un CSPRNG moderno deve soddisfare quattro requisiti formali:
 * **Indistinguibilità polinomiale:** Nessun algoritmo probabilistico in tempo polinomiale (PPT) può distinguere l'output del CSPRNG da una sequenza autenticamente casuale con vantaggio non trascurabile.
-* **Next-Bit Test (Teorema di Yao, 1982):** Dati i primi $k$ bit generati, non esiste alcun algoritmo efficiente in grado di predire il $(k+1)$-esimo bit con probabilità significativamente superiore a $1/2$.
-* **Backtracking Resistance (*Forward Secrecy*):** Se lo stato interno del generatore viene compromesso al tempo $t$, deve essere computazionalmente impossibile ricostruire i bit generati ai tempi $t' < t$.
-* **Prediction Resistance (*Backward Secrecy*):** Se lo stato interno viene compromesso al tempo $t$, l'iniezione di nuova entropia fisica al tempo $t + \Delta t$ deve ripristinare completamente l'impredicibilità degli output futuri.
+* **Next-Bit Test (Teorema di Yao, 1982):** Dati i primi k bit generati, non esiste alcun algoritmo efficiente in grado di predire il (k+1)-esimo bit con probabilità significativamente superiore a 1/2.
+* **Backtracking Resistance (Forward Secrecy):** Se lo stato interno del generatore viene compromesso al tempo t, deve essere computazionalmente impossibile ricostruire i bit generati ai tempi t' < t.
+* **Prediction Resistance (Backward Secrecy):** Se lo stato interno viene compromesso al tempo t, l'iniezione di nuova entropia fisica al tempo t + Delta t deve ripristinare completamente l'impredicibilità degli output futuri.
 
 
 
-### Entropia di Shannon vs Min-Entropy ($H_\infty$)
+### Entropia di Shannon vs Min-Entropy
 
-Nella progettazione di un generatore crittografico, l'entropia classica di Shannon:
+Nella progettazione di un generatore crittografico, l'entropia classica di Shannon H(X) misura il valore atteso dell'informazione media, ma è inadeguata per la sicurezza: una distribuzione fortemente sbilanciata in cui un singolo valore ha probabilità 0.5 e gli altri 2^256 -1 valori sono equiprobabili possiede un'entropia di Shannon pari approssivativamente a 128 bit, ma un attaccante indovinerebbe l'output al primo tentativo nel 50% dei casi.
 
-$$H(X) = -\sum_{x \in \mathcal{X}} \Pr[X = x] \log_2 \Pr[X = x]$$
-
-misura il valore atteso dell'informazione media, ma è **inadeguata per la sicurezza**: una distribuzione fortemente sbilanciata in cui un singolo valore ha probabilità $0.5$ e gli altri $2^{256}-1$ valori sono equiprobabili possiede un'entropia di Shannon pari a $\approx 128\text{ bit}$, ma un attaccante indovinerebbe l'output al primo tentativo nel $50\%$ dei casi.
-
-Gli standard crittografici (NIST SP 800-90B) adottano pertanto la **Min-Entropy**, definita sul caso peggiore (l'evento più probabile):
-
-$$H_\infty(X) = -\log_2 \left( \max_{x \in \mathcal{X}} \Pr[X = x] \right)$$
-
-Per generare una chiave simmetrica a 256 bit (come richiesta da ChaCha20 o AES-256) priva di bias sfruttabile, il pool di entropia del sistema operativo deve accumulare almeno **$256\text{ bit}$ di min-entropia** prima di inizializzare il CSPRNG.
+Gli standard crittografici (NIST SP 800-90B) adottano pertanto la Min-Entropy, definita sul caso peggiore (l'evento più probabile).
+Per generare una chiave simmetrica a 256 bit (come richiesta da ChaCha20 o AES-256) priva di bias sfruttabile, il pool di entropia del sistema operativo deve accumulare almeno 256 bit di min-entropia prima di inizializzare il CSPRNG.
 
 ---
 
 ## 2. Architettura di `/dev/urandom` nel Kernel Linux (`drivers/char/random.c`)
 
-Nel sistema operativo Linux, `/dev/random` e `/dev/urandom` (*unlimited random*) sono **character device virtuali** gestiti direttamente dal sottosistema `drivers/char/random.c` del kernel (senza alcun file fisico su disco):
-
-```text
-crw-rw-rw- 1 root root 1, 8 ... /dev/random   (Major 1: mem, Minor 8)
-crw-rw-rw- 1 root root 1, 9 ... /dev/urandom  (Major 1: mem, Minor 9)
-
-```
-
+Nel sistema operativo Linux, `/dev/random` e `/dev/urandom` (unlimited random) sono character device virtuali gestiti direttamente dal sottosistema drivers/char/random.c del kernel (senza alcun file fisico su disco):
 Quando un processo user-space invoca `open("/dev/urandom", O_RDONLY)` e successivamente `read(fd, key, 32)`, la chiamata attraversa il Virtual File System (VFS) ed esegue direttamente la routine `urandom_read()` in Ring 0.
 
-### Evoluzione Storica e Rivoluzione Architetturale (Linux 4.8 $\rightarrow$ 5.17+)
+### Evoluzione Storica e Rivoluzione Architetturale (Linux 4.8 --> 5.17+)
 
 L'implementazione del RNG di Linux ha attraversato tre ere architetturali nettamente distinte:
 
 1. **Era Legacy (Kernel < 4.8, design originale di Matt Mackall, 1994):**
-Basata su tre pool circolari mescolati tramite LFSR e funzioni di hash **SHA-1**: `input_pool` (4096 bit), `blocking_pool` (1024 bit, collegato a `/dev/random`) e `nonblocking_pool` (1024 bit, collegato a `/dev/urandom`).
-* *Difetto fondamentale:* Il kernel manteneva un contatore euristico di "bit di entropia disponibili" e **decrementava** tale contatore ad ogni lettura da `/dev/random`, bloccando il processo in attesa di nuovi interrupt hardware. Questo modello confondeva l'entropia fisica con un fluido consumabile: una volta che un CSPRNG è correttamente inizializzato con 256 bit di min-entropia, può generare miliardi di gigabyte senza "esaurire" l'entropia. Il blocco di `/dev/random` causava deadlock cronici su server headless e macchine virtuali al boot.
+Basata su tre pool circolari mescolati tramite LFSR e funzioni di hash SHA-1: `input_pool` (4096 bit), `blocking_pool` (1024 bit, collegato a `/dev/random`) e `nonblocking_pool` (1024 bit, collegato a `/dev/urandom`).
+* *Difetto fondamentale:* Il kernel manteneva un contatore euristico di "bit di entropia disponibili" e decrementava tale contatore ad ogni lettura da `/dev/random`, bloccando il processo in attesa di nuovi interrupt hardware. Questo modello confondeva l'entropia fisica con un fluido consumabile: una volta che un CSPRNG è correttamente inizializzato con 256 bit di min-entropia, può generare miliardi di gigabyte senza "esaurire" l'entropia. Il blocco di `/dev/random` causava deadlock cronici su server headless e macchine virtuali al boot.
 
 
 2. **Era ChaCha20 CRNG (Kernel 4.8 – 5.16, Ted Ts'o):**
 SHA-1 viene abbandonato per l'estrazione e `/dev/urandom` viene migrato su un **CRNG (*Cryptographic Random Number Generator*)** basato sul cifrario a flusso **ChaCha20**, con pool locali per singola CPU (*per-CPU CRNG*) per eliminare la contesa sui lock nei sistemi multi-core. Resta tuttavia in vita il `blocking_pool` separato per `/dev/random`.
-3. **Era Moderna Unificata (Kernel $\ge$ 5.17 / 6.x, Jason Donenfeld):**
+3. **Era Moderna Unificata (Kernel >= 5.17 / 6.x, Jason Donenfeld):**
 Il sottosistema viene completamente riscritto e unificato:
-* Il `blocking_pool` separato viene **eliminato**.
+* Il `blocking_pool` separato viene eliminato.
 * Il contatore di entropia non viene più decrementato durante le letture.
 * **`/dev/random` e `/dev/urandom` attingono oggi esattamente dallo stesso identico ChaCha20 CRNG.**
-
 
 
 L'unica differenza residua tra i due device risiede esclusivamente nella fase di **early boot** (i primi millisecondi dall'accensione del sistema, prima che l'`input_pool` abbia raccolto 256 bit di entropia):
 
 | Fase del Sistema | `/dev/random` | `/dev/urandom` | `getrandom(buf, len, 0)` |
-| --- | --- | --- | --- |
+
 | **CRNG non ancora inizializzato** (`crng_init < 2`, early boot) | **Blocca** il thread finché non sono raccolti 256 bit di entropia. | **Non blocca**: restituisce immediatamente byte pseudo-casuali (loggando un warning nel kernel ring buffer). | **Blocca** finché il CRNG non è inizializzato (comportamento ideale). |
 | **CRNG inizializzato** (`crng_init == 2`, normale operatività) | **Non blocca mai**; legge dal ChaCha20 CRNG. | **Non blocca mai**; legge dal ChaCha20 CRNG. | **Non blocca mai**; legge dal ChaCha20 CRNG. |
 
@@ -587,7 +572,7 @@ Le CPU x86-64 moderne (Intel Ivy Bridge+, AMD Ryzen+) integrano un DRNG (*Digita
 * `RDSEED`: restituisce bit direttamente dal condizionatore hardware (entropia fisica grezza).
 * `RDRAND`: restituisce l'output di un DRBG hardware AES-CTR alimentato dal condizionatore.
 
-**Modello di minaccia (*Zero-Trust Silicon*):** Il kernel Linux **non** espone mai direttamente l'output di `RDRAND` all'utente. Se il microcodice o il circuito hardware della CPU contenesse una backdoor o un guasto silenzioso che producesse zeri costanti, un uso diretto comprometterebbe tutte le chiavi del sistema. Linux utilizza invece `RDRAND`/`RDSEED` come **uno degli ingredienti** miscelati tramite hash crittografico insieme al jitter degli interrupt: in base alle proprietà delle funzioni di hash, mescolare una sorgente compromessa o costante con una sorgente ad alta entropia non riduce mai l'entropia complessiva del risultato.
+**Modello di minaccia (*Zero-Trust Silicon*):** Il kernel Linux non espone mai direttamente l'output di `RDRAND` all'utente. Se il microcodice o il circuito hardware della CPU contenesse una backdoor o un guasto silenzioso che producesse zeri costanti, un uso diretto comprometterebbe tutte le chiavi del sistema. Linux utilizza invece `RDRAND`/`RDSEED` come **uno degli ingredienti** miscelati tramite hash crittografico insieme al jitter degli interrupt: in base alle proprietà delle funzioni di hash, mescolare una sorgente compromessa o costante con una sorgente ad alta entropia non riduce mai l'entropia complessiva del risultato.
 
 ### C. CPU Execution Jitter (`jitterentropy`)
 
