@@ -490,17 +490,18 @@ Possibili alternative all'uso di Xxd:
 
 ## Ontologia della Casualità: TRNG, PRNG e CSPRNG
 
-Una CPU basata su architettura di von Neumann o Harvard è, per costruzione fisica e logica, una macchina a stati finiti deterministica: a parità di stato iniziale dei registri, della memoria e degli ingressi, l'esecuzione della medesima sequenza di istruzioni produce invariabilmente lo stesso identico risultato. Nessun algoritmo puramente software può quindi creare entropia dal nulla; può soltanto trasformarla, mescolarla o espanderla.
+Una CPU basata su architettura di von Neumann(dati e istruzioni condividono la
+stessa memoria fisica e lo stesso bus verso la cpu,che dunque non puo' eseguire un istruzine e leggere/scrivere un dato nello stesso ciclo di clock,Von Neumann Bottleneck) o Harvard(dati e istruzioni risiedono in due memorie fisicamente separate collegate da bus indipendenti,per cui la cpu puo' fare fetch dell'istruzione successiva contemporaneamente all'accesso ai dati in memoria) o Harvard modificata(come le cpu moderne,esternamente hanno un bus verso una Ram unificata per dati e istruzioni,ma internamente hanno cache di primo livello separate L1i e L1d per dati e istruzioni con bus distinti) è, per costruzione fisica e logica, una macchina a stati finiti deterministica: a parità di stato iniziale dei registri, della memoria e degli ingressi, l'esecuzione della medesima sequenza di istruzioni produce invariabilmente lo stesso identico risultato. Nessun algoritmo puramente software può quindi creare entropia dal nulla; può soltanto trasformarla, mescolarla o espanderla.
 
 In crittografia e ingegneria dei sistemi si distinguono tre classi fondamentali di generatori:
 
 1. TRNG (True Random Number Generator):
-Dispositivo hardware che estrae bit da fenomeni fisici intrinsecamente stocastici e non deterministici (rumore termico di Johnson-Nyquist nei resistori, rumore shot nei semiconduttori, effetto valanga nelle giunzioni p-n polarizzate inversamente, deriva di fase di oscillatori ad anello metastabili).
-* Limite operativo: I bit grezzi prodotti da un sensore fisico presentano quasi sempre bias statistico e correlazioni temporali dovute a temperatura, tensione di alimentazione o interferenze elettromagnetiche. Richiedono quindi un passaggio di condizionamento (entropy extractor, tipicamente una funzione di hash crittografica) e hanno un throughput troppo basso per cifrare flussi dati ad alta velocità.
+Dispositivo hardware che estrae bit da fenomeni fisici termici/quantistici intrinsecamente stocastici e non deterministici (rumore termico di Johnson-Nyquist nei resistori, rumore shot nei semiconduttori, effetto valanga nelle giunzioni p-n polarizzate inversamente, deriva di fase di oscillatori ad anello metastabili).
+* Limite operativo: Non si tratta di un limite del fenomeno fisico misurato,ma del circuito di misura e di digitalizzazione che si occupa della trasduzione di quel fenomeno in bit grezzi. Il rumore termico o quantistico e' intrinsecamente stocastico,ma per convertire una tensione analogica minuscola in bit grezzi servono amplificatori,comparatori e flip-flop. Le inevitabili microasimmetrie costruttive del silicio ,la deriva termica o l'accoppiamento con il clock della scheda madre spostano leggermente la soglia di scatto,facendo prevalere in termini statistici i bit 0 ai bit 1 o viceversa,o creando correlazioni tra bit consecutivi.I bit grezzi prodotti da un sensore fisico presentano quasi sempre questo bias statistico e correlazioni temporali dovute a temperatura, tensione di alimentazione o interferenze elettromagnetiche. Richiedono quindi un passaggio di condizionamento (entropy extractor, tipicamente una funzione di hash crittografica,che compatti i bit grezzi eliminando quegli sbilanciamenti) e hanno un throughput troppo basso per cifrare flussi dati ad alta velocità.
 
 
 2. PRNG (Pseudo-Random Number Generator):
-Algoritmo deterministico (es. Linear Congruential Generator LCG, Mersenne Twister MT19937, xorshift) che, a partire da un valore iniziale (seed), genera una sequenza periodica con buone proprietà statistiche di uniformità (test Chi-quadro, test di Diehard).
+Algoritmo deterministico con uno stato interno di dimensione finita pari a N bit in ram che dunque puo' generare al massimo 2^N combinazioni possibili di stato,prima che,per il principio dei cassetti,l'algoritmo ricada in uno stato gia' visitato.(es. Linear Congruential Generator LCG, Mersenne Twister MT19937, xorshift) . A partire da un valore iniziale (seed), genera dunque una sequenza periodica,cioe' che prima o poi ricomincia da capo identica a se stessa, con buone proprietà statistiche di uniformità (test Chi-quadro, test di Diehard).
 * Inidoneità crittografica: Un PRNG statistico non è crittograficamente sicuro. Osservando una finestra ridotta di output (es. 624 word a 32 bit per MT19937), un attaccante può ricostruire l'intero stato interno tramite algebra lineare su GF(2) e predire sia tutti i valori futuri sia tutti quelli passati.
 
 
@@ -515,9 +516,17 @@ Algoritmo deterministico che espande un seme breve ad alta entropia (tipicamente
 
 ### Entropia di Shannon vs Min-Entropy
 
-Nella progettazione di un generatore crittografico, l'entropia classica di Shannon H(X) misura il valore atteso dell'informazione media, ma è inadeguata per la sicurezza: una distribuzione fortemente sbilanciata in cui un singolo valore ha probabilità 0.5 e gli altri 2^256 -1 valori sono equiprobabili possiede un'entropia di Shannon pari approssivativamente a 128 bit, ma un attaccante indovinerebbe l'output al primo tentativo nel 50% dei casi.
+L'entropia di Shannon e' la misura dell'incertezza media (o "sorpresa media") di una sorgente casuale, misurata in bit: indica quante domande "sì/no" servono in media per indovinare il risultato estratto. Una moneta truccata che dà sempre testa ha entropia 0 bit (nessuna sorpresa); una moneta equa ha entropia 1 bit; un dado equo a 8 facce ha entropia 3 bit.
 
-Gli standard crittografici (NIST SP 800-90B) adottano pertanto la Min-Entropy, definita sul caso peggiore (l'evento più probabile).
+Nella progettazione di un generatore crittografico, l'entropia classica di Shannon H(X) è inadeguata per la sicurezza: una distribuzione fortemente sbilanciata in cui un singolo valore ha probabilità 0.5 e gli altri 2^256 -1 valori sono equiprobabili possiede un'entropia di Shannon pari approssivativamente a 128 bit, ma un attaccante indovinerebbe l'output al primo tentativo nel 50% dei casi.
+
+Immaginiamo  una lotteria truccata che estrae una chiave a 256 bit: il valore 0x000...000 esce il 50% delle volte (probabilità 0.5), mentre l'altro 50% è diviso equamente tra tutti gli altri miliardi di miliardi di numeri possibili.
+
+Se fai la media su migliaia di estrazioni (entropia di Shannon), metà delle volte esce un numero totalmente imprevedibile, quindi la media matematica resta altissima (~129 bit).
+
+Ma a un attaccante non interessa la media: gli basta scommettere sempre su 0x000...000 e indovinerà la chiave al primo tentativo una volta su due (50%). L'entropia di Shannon maschera i picchi di probabilità perché fa una media.
+
+Gli standard crittografici (NIST SP 800-90B) adottano pertanto la Min-Entropy, cioe' la misura dell'incertezza definita sul caso peggiore (cioe' tenendo conto solo l'evento singolo più probabile di tutta la distribuzione e ignorando la media). Risponde alla domanda: "Qual è la probabilità massima che un attaccante indovini il valore al primo colpo scommettendo sull'esito più frequente?". Nell'esempio della lotteria truccata precedente, siccome l'esito più probabile esce 1 volta su 2 (50%), la min-entropy dell'intero generatore crolla a 1 solo bit. Per una chiave crittografica da 256 bit servono 256 bit di min-entropy (nessun singolo valore deve avere probabilità superiore a 1 su 2^256).
 Per generare una chiave simmetrica a 256 bit (come richiesta da ChaCha20 o AES-256) priva di bias sfruttabile, il pool di entropia del sistema operativo deve accumulare almeno 256 bit di min-entropia prima di inizializzare il CSPRNG.
 
 ---
@@ -533,19 +542,44 @@ L'implementazione del RNG di Linux ha attraversato tre ere architetturali nettam
 
 1. **Era Legacy (Kernel < 4.8, design originale di Matt Mackall, 1994):**
 Basata su tre pool circolari mescolati tramite LFSR e funzioni di hash SHA-1: `input_pool` (4096 bit), `blocking_pool` (1024 bit, collegato a `/dev/random`) e `nonblocking_pool` (1024 bit, collegato a `/dev/urandom`).
+Un pool è semplicemente un buffer di memoria (un array di byte) nel kernel usato come "frullatore" per accumulare e concentrare l'incertezza proveniente dall'hardware. Quando arriva un nuovo dato rumoroso (es. il timestamp di un interrupt), il kernel non lo accoda semplicemente, ma lo mescola con tutto ciò che è già nel buffer tramite XOR, rotazioni bitwise e funzioni di hash (BLAKE2s). In questo modo l'incertezza di migliaia di eventi sporchi viene distillata in un unico blocco compatto ad alta densità di entropia. Ogni core della CPU ha un suo mini-buffer locale (fast_pool) per non rallentare gli interrupt con lock globali, che poi riversa periodicamente nel pool centrale.
+Nell'architettura legacy del kernel Linux (design originale di Matt Mackall, rimasto in vigore fino al kernel 4.8 / 5.17), i tre pool erano tre distinti buffer circolari in RAM organizzati su due livelli: un serbatoio centrale (input_pool) che raccoglieva il rumore hardware e due buffer di uscita paralleli (blocking_pool e nonblocking_pool) collegati ai due device user-space.
+
+input_pool (4096 bit / 512 byte) — Il serbatoio centrale:
+È l'unico buffer che riceve direttamente gli eventi grezzi dall'hardware (delta temporali degli interrupt, tastiera, mouse, dischi). Mescola ogni nuovo dato nei suoi 512 byte tramite un registro a scorrimento lineare (LFSR/GFSR) e aggiorna un contatore euristico dei bit di entropia accumulati. Lo user-space non legge mai direttamente da qui: l'input_pool serve solo a rifornire i due pool sottostanti.
+
+blocking_pool (1024 bit / 128 byte) — Il buffer dedicato a /dev/random:
+È un buffer secondario alimentato dall'input_pool. Quando un processo chiama read() su /dev/random, il kernel comprime il contenuto del blocking_pool tramite SHA-1 (re-iniettando metà dell'hash nel pool per backtracking resistance e consegnando l'altra metà all'utente) e decrementa il contatore di entropia. Quando il blocking_pool si svuota, chiede un travaso dall'input_pool; se anche l'input_pool scende sotto la soglia minima, il kernel sospende il thread chiamante (wait_event_interruptible) bloccando la read() finché nuovi interrupt hardware non ricaricano l'input_pool.
+
+nonblocking_pool (1024 bit / 128 byte) — Il buffer dedicato a /dev/urandom:
+È il secondo buffer di uscita, parallelo al blocking_pool e anch'esso rifornito dall'input_pool tramite SHA-1, ma governato da due regole opposte:
+
+Riserva protetta: non può mai prosciugare l'input_pool. Se l'entropia nell'input_pool scende sotto una soglia di guardia (es. 128 bit), il travaso verso il nonblocking_pool si ferma per lasciare gli ultimi bit disponibili esclusivamente al blocking_pool.
+
+Zero blocchi: se non riceve nuova entropia dall'input_pool, il nonblocking_pool non mette in attesa il processo, ma continua a frullare ciclicamente il proprio stato interno da 128 byte con SHA-1 (mescolando il contatore temporale del kernel) erogando byte senza sosta.
+
+Perché esistevano due pool di uscita separati:
+Servivano a evitare che una lettura massiva su /dev/urandom (es. dd if=/dev/urandom of=/dev/null) potesse svuotare l'unico serbatoio di uscita, mandando in starvation (blocco permanente) i processi ad alta priorità crittografica che in quel momento stavano leggendo da /dev/random (come la generazione di chiavi SSH o PGP al boot). Quando il kernel ha sostituito l'estrazione SHA-1 con il cifrario a flusso ChaCha20 (4.8) e ha eliminato il contatore decrementale (5.17), blocking_pool e nonblocking_pool sono stati fusi e rimossi.
+
+
 * *Difetto fondamentale:* Il kernel manteneva un contatore euristico di "bit di entropia disponibili" e decrementava tale contatore ad ogni lettura da `/dev/random`, bloccando il processo in attesa di nuovi interrupt hardware. Questo modello confondeva l'entropia fisica con un fluido consumabile: una volta che un CSPRNG è correttamente inizializzato con 256 bit di min-entropia, può generare miliardi di gigabyte senza "esaurire" l'entropia. Il blocco di `/dev/random` causava deadlock cronici su server headless e macchine virtuali al boot.
+
+
 
 
 2. **Era ChaCha20 CRNG (Kernel 4.8 – 5.16, Ted Ts'o):**
 SHA-1 viene abbandonato per l'estrazione e `/dev/urandom` viene migrato su un **CRNG (*Cryptographic Random Number Generator*)** basato sul cifrario a flusso **ChaCha20**, con pool locali per singola CPU (*per-CPU CRNG*) per eliminare la contesa sui lock nei sistemi multi-core. Resta tuttavia in vita il `blocking_pool` separato per `/dev/random`.
+
 3. **Era Moderna Unificata (Kernel >= 5.17 / 6.x, Jason Donenfeld):**
 Il sottosistema viene completamente riscritto e unificato:
 * Il `blocking_pool` separato viene eliminato.
 * Il contatore di entropia non viene più decrementato durante le letture.
 * **`/dev/random` e `/dev/urandom` attingono oggi esattamente dallo stesso identico ChaCha20 CRNG.**
 
+In sostanza nei vecchi kernel Linux (< 5.17), il sistema considerava l'entropia alla stregua di una tanica d'acqua e teneva un contatore di bit di entropia: ogni evento hardware aggiungeva bit al contatore e ogni lettura su /dev/random li sottraeva. Arrivato a zero, la tanica era vuota e /dev/random bloccava i programmi aspettando nuovi interrupt.
+La realta' moderna e' che un CSPRNG come ChaCha20 non è una tanica, è un moltiplicatore crittografico. Una volta inizializzato con 256 bit di vera entropia fisica, il suo stato interno è computazionalmente indistinguibile dal caso puro: da quei soli 256 bit iniziali può generare terabyte di chiavi senza mai "consumare" o indebolire la propria sicurezza. Il kernel continua comunque a mescolare nuova entropia ogni minuto solo per rigenerare lo stato in caso di furto della RAM (prediction resistance), non perché l'entropia finisca leggendo byte.
 
-L'unica differenza residua tra i due device risiede esclusivamente nella fase di **early boot** (i primi millisecondi dall'accensione del sistema, prima che l'`input_pool` abbia raccolto 256 bit di entropia):
+L'unica differenza residua tra i due device random e urandom risiede esclusivamente nella fase di **early boot** (i primi millisecondi dall'accensione del sistema, prima che l'`input_pool` abbia raccolto 256 bit di entropia):
 
 | Fase del Sistema | `/dev/random` | `/dev/urandom` | `getrandom(buf, len, 0)` |
 
@@ -587,6 +621,7 @@ Su sistemi privi di periferiche I/O attive o in ambienti virtualizzati isolati d
 
 ## 4. Pipeline Crittografica Interna: BLAKE2s e Fast-Key-Erasure ChaCha20
 
+Il seed e' il valore iniziale segreto (un blocco di 256 bit / 32 byte nel caso di ChaCha20) caricato nello stato interno dell'algoritmo deterministico per avviarlo. A parità di seed, un algoritmo deterministico produce sempre la stessa sequenza; se il seed è casuale e segreto, l'intera sequenza diventa impredicibile. Lo genera il kernel Linux stesso al boot. Nei primi istanti dall'accensione, il kernel raccoglie i primi eventi fisici nell'input_pool (entropia passata dal firmware UEFI/bootloader, jitter dei primi interrupt hardware dei driver, RDSEED/RDRAND e jitterentropy). Appena il kernel stima di aver accumulato almeno 256 bit di min-entropy, passa l'intero pool dentro l'hash crittografico BLAKE2s: i 32 byte di hash che ne escono sono il seed iniziale con cui viene inizializzata la chiave del ChaCha20 CRNG (e che viene poi rigenerato ogni 60 secondi con nuova entropia fisica).
 Il percorso interno dei dati dall'hardware fisico fino al buffer `key[32]` del processo user-space segue una pipeline a due stadi completamente priva di lock globali sul percorso critico di lettura:
 
 ```text
@@ -616,23 +651,18 @@ Il percorso interno dei dati dall'hardware fisico fino al buffer `key[32]` del p
 
 ### Stadio 1: Estrazione tramite BLAKE2s
 
-Tutti gli eventi fisici raccolti confluiscono in un contesto **BLAKE2s** (funzione di hash crittografica a 256 bit progettata su una variante della funzione di round di ChaCha, circa $3\times$ più veloce di SHA-256 sulle CPU senza istruzioni SHA-NI). Quando l'entropia accumulata raggiunge la soglia di $256\text{ bit}$, BLAKE2s finalizza lo stato per derivare una nuova chiave master a 256 bit (`base_crng`) e incrementa il contatore di generazione (`crng_generation`).
+Tutti gli eventi fisici raccolti confluiscono in un contesto **BLAKE2s** (funzione di hash crittografica a 256 bit progettata su una variante della funzione di round di ChaCha, circa 3 volte più veloce di SHA-256 sulle CPU senza istruzioni SHA-NI). Quando l'entropia accumulata raggiunge la soglia di 256 bit, BLAKE2s finalizza lo stato per derivare una nuova chiave master a 256 bit (`base_crng`) e incrementa il contatore di generazione (`crng_generation`).
 
 ### Stadio 2: Algoritmo *Fast-Key-Erasure* di Bernstein
 
 Per garantire la **Forward Secrecy** (resistenza al *backtracking*) anche nel caso in cui un attaccante riesca a leggere la memoria fisica del kernel tramite un exploit o un attacco DMA (*Cold Boot Attack*), il kernel implementa il protocollo *Fast-Key-Erasure* di Daniel J. Bernstein ad ogni singola chiamata `read()`:
 
-1. Ogni core della CPU mantiene una propria chiave privata a 256 bit $K_t$ (allineata a `crng_generation`).
-2. Quando un processo chiede $N$ byte, il kernel calcola un primo blocco da 64 byte di ChaCha20 con chiave $K_t$, nonce nullo e `counter = 0`:
+1. Ogni core della CPU mantiene una propria chiave privata a 256 bit K_t (allineata a `crng_generation`).
+2. Quando un processo chiede N byte, il kernel calcola un primo blocco B_0 da 64 byte di ChaCha20 con chiave K_t, nonce nullo e counter = 0.
+3. **Cancellazione immediata della chiave:** I primi 32 byte di $B_0 vengono immediatamente scritti sopra K_t, diventando la nuova chiave K_{t+1} per la lettura successiva:
 
-$$B_0 = \text{ChaCha20\_Block}(K_t, \text{nonce}=0, \text{counter}=0) \in \{0,1\}^{512}$$
-
-3. **Cancellazione immediata della chiave:** I **primi 32 byte** di $B_0$ vengono immediatamente scritti sopra $K_t$, diventando la nuova chiave $K_{t+1}$ per la lettura successiva:
-
-$$K_{t+1} \leftarrow B_0[0..31]$$
-
-Poiché la funzione di blocco di ChaCha20 è protetta dal *feed-forward* di Davies-Meyer (non invertibile), conoscere $K_{t+1}$ non permette in alcun modo di risalire a $K_t$.
-4. **Consegna del keystream:** I **restanti 32 byte** ($B_0[32..63]$) vengono copiati nel buffer user-space tramite `copy_to_user()`. Se il processo ha richiesto più di 32 byte (es. $N > 32$), il kernel genera blocchi aggiuntivi incrementando il counter interno (`counter = 1, 2, ...`) sempre usando la chiave effimera $K_t$, poi azzera $K_t$ dallo stack prima di restituire il controllo allo user-space.
+Poiché la funzione di blocco di ChaCha20 è protetta dal *feed-forward* di Davies-Meyer (non invertibile), conoscere K_{t+1} non permette in alcun modo di risalire a K_t.
+4. **Consegna del keystream:** I restanti 32 byte vengono copiati nel buffer user-space tramite `copy_to_user()`. Se il processo ha richiesto più di 32 byte (es. N > 32), il kernel genera blocchi aggiuntivi incrementando il counter interno (`counter = 1, 2, ...`) sempre usando la chiave effimera K_t, poi azzera K_t dallo stack prima di restituire il controllo allo user-space.
 
 ---
 
@@ -644,15 +674,15 @@ Poiché la funzione di blocco di ChaCha20 è protetta dal *feed-forward* di Davi
 | **`getrandom(buf, len, 0)`** (`<sys/random.h>`) | Syscall diretta (`SYS_getrandom = 318` su x86-64) | **Massima** (identico backend ChaCha20) | Blocca finché il CRNG non ha 256 bit, poi non blocca mai | Non richiede alcun file descriptor né `/dev` montato; immune ad attacchi di esaurimento FD. |
 | **`/dev/random`** (`open` + `read`) | File descriptor VFS (`chrdev 1:8`) | **Massima** (identico a `/dev/urandom` da Linux 5.17) | Blocca finché il CRNG non è inizializzato | Storicamente soggetto a starvation su kernel legacy (< 5.17). |
 | **`RDRAND` inline ASM** | Istruzione CPU diretta | **Dipendente dal silicio** (nessun mixing OS) | Sempre disponibile (se supportato da CPUID) | Fiducia cieca nel produttore hardware; richiede check `CPUID` e fallback software. |
-| **`rand()` / `srand(time(NULL))**` | PRNG deterministico in `libc` | **Nulla** (completamente predecibile) | N/A | Stato a 31–128 bit; seme `time(NULL)` brute-forceabile in $< 1\text{ ms}$. |
+| **`rand()` / `srand(time(NULL))**` | PRNG deterministico in `libc` | **Nulla** (completamente predecibile) | N/A | Stato a 31–128 bit; seme `time(NULL)` brute-forceabile in < 1ms. |
 
-### Scelta Architetturale in `woody_woodpacker`
+### Scelta Architetturale in woody_woodpacker
 
 Nel contesto di un packer ELF scritto in C puro, l'apertura diretta di `/dev/urandom` tramite le primitive POSIX di basso livello `open("/dev/urandom", O_RDONLY)` e `read(urand_fd, key, 32)` rappresenta il compromesso ottimale:
 
 1. Sfrutta direttamente il **ChaCha20 CSPRNG** del kernel Linux, garantendo che i 256 bit estratti possiedano la massima min-entropia disponibile sul sistema.
 2. Evita dipendenze da header/wrapper glibc più recenti (`<sys/random.h>` / `getrandom()`) mantenendo la piena conformità con le sole syscall POSIX standard (`open`, `read`, `close`).
-3. Il kernel Linux garantisce esplicitamente che qualsiasi lettura da `/dev/urandom` fino a **$256\text{ byte}$** (`MAX_RW_COUNT` / fast path) sia **atomica e non interrompibile da segnali** (`EINTR`), restituendo sempre l'esatto numero di byte richiesti in un'unica invocazione.
+3. Il kernel Linux garantisce esplicitamente che qualsiasi lettura da `/dev/urandom` fino a 256 byte (`MAX_RW_COUNT` / fast path) sia **atomica e non interrompibile da segnali** (`EINTR`), restituendo sempre l'esatto numero di byte richiesti in un'unica invocazione.
 
 ---
 
@@ -667,8 +697,7 @@ for (size_t i = 0; i < 32; i++)
 
 ```
 
-
 2. **Permessi di Lettura e Failure Handling:**
 Non bisogna mai ignorare il valore di ritorno di `open("/dev/urandom", O_RDONLY)` o di `read()`: in ambienti sandboxed, container minimali privi di `/dev` montato o processi con limite `ulimit -n` esaurito (`EMFILE`), `open()` restituisce `-1`. Continuare l'esecuzione con un buffer `key` non inizializzato cifrerebbe il binario con dati spazzatura dello stack (o zeri), compromettendo la segretezza della chiave.
 3. **Sicurezza rispetto a `fork()`:**
-A differenza dei PRNG mantenuti in user-space (come OpenSSL `RAND_bytes` prima della protezione `pthread_atfork`), in cui un `fork()` duplica lo stato interno nello spazio indirizzi del figlio generando identiche sequenze casuali in padre e figlio, ogni `read()` su `/dev/urandom` entra nel kernel dove l'algoritmo *Fast-Key-Erasure* ruota istantaneamente la chiave $K_t \rightarrow K_{t+1}$, rendendo matematicamente impossibile che due processi ricevano la stessa chiave.
+A differenza dei PRNG mantenuti in user-space (come OpenSSL `RAND_bytes` prima della protezione `pthread_atfork`), in cui un `fork()` duplica lo stato interno nello spazio indirizzi del figlio generando identiche sequenze casuali in padre e figlio, ogni `read()` su `/dev/urandom` entra nel kernel dove l'algoritmo *Fast-Key-Erasure* ruota istantaneamente la chiave K_t --> K_{t+1}, rendendo matematicamente impossibile che due processi ricevano la stessa chiave.
