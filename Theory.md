@@ -491,7 +491,7 @@ Possibili alternative all'uso di Xxd:
 ## Ontologia della Casualità: TRNG, PRNG e CSPRNG
 
 Una CPU basata su architettura di von Neumann(dati e istruzioni condividono la
-stessa memoria fisica e lo stesso bus verso la cpu,che dunque non puo' eseguire un istruzine e leggere/scrivere un dato nello stesso ciclo di clock,Von Neumann Bottleneck) o Harvard(dati e istruzioni risiedono in due memorie fisicamente separate collegate da bus indipendenti,per cui la cpu puo' fare fetch dell'istruzione successiva contemporaneamente all'accesso ai dati in memoria) o Harvard modificata(come le cpu moderne,esternamente hanno un bus verso una Ram unificata per dati e istruzioni,ma internamente hanno cache di primo livello separate L1i e L1d per dati e istruzioni con bus distinti) è, per costruzione fisica e logica, una macchina a stati finiti deterministica: a parità di stato iniziale dei registri, della memoria e degli ingressi, l'esecuzione della medesima sequenza di istruzioni produce invariabilmente lo stesso identico risultato. Nessun algoritmo puramente software può quindi creare entropia dal nulla; può soltanto trasformarla, mescolarla o espanderla.
+stessa memoria fisica e lo stesso bus verso la cpu,che dunque non puo' eseguire un istruzione e leggere/scrivere un dato nello stesso ciclo di clock,Von Neumann Bottleneck) o Harvard(dati e istruzioni risiedono in due memorie fisicamente separate collegate da bus indipendenti,per cui la cpu puo' fare fetch dell'istruzione successiva contemporaneamente all'accesso ai dati in memoria) o Harvard modificata(come le cpu moderne,esternamente hanno un bus verso una Ram unificata per dati e istruzioni,ma internamente hanno cache di primo livello separate L1i e L1d per dati e istruzioni con bus distinti) è, per costruzione fisica e logica, una macchina a stati finiti deterministica: a parità di stato iniziale dei registri, della memoria e degli ingressi, l'esecuzione della medesima sequenza di istruzioni produce invariabilmente lo stesso identico risultato. Nessun algoritmo puramente software può quindi creare entropia dal nulla; può soltanto trasformarla, mescolarla o espanderla.
 
 In crittografia e ingegneria dei sistemi si distinguono tre classi fondamentali di generatori:
 
@@ -501,7 +501,7 @@ Dispositivo hardware che estrae bit da fenomeni fisici termici/quantistici intri
 
 
 2. PRNG (Pseudo-Random Number Generator):
-Algoritmo deterministico con uno stato interno di dimensione finita pari a N bit in ram che dunque puo' generare al massimo 2^N combinazioni possibili di stato,prima che,per il principio dei cassetti,l'algoritmo ricada in uno stato gia' visitato.(es. Linear Congruential Generator LCG, Mersenne Twister MT19937, xorshift) . A partire da un valore iniziale (seed), genera dunque una sequenza periodica,cioe' che prima o poi ricomincia da capo identica a se stessa, con buone proprietà statistiche di uniformità (test Chi-quadro, test di Diehard).
+Algoritmo deterministico con uno stato interno di dimensione finita pari a N bit in ram che dunque puo' generare al massimo 2^N combinazioni possibili di stato,prima che,per il principio dei cassetti,l'algoritmo ricada in uno stato gia' visitato(es. Linear Congruential Generator LCG, Mersenne Twister MT19937, xorshift) . A partire da un valore iniziale (seed), genera dunque una sequenza periodica,cioe' che prima o poi ricomincia da capo identica a se stessa, con buone proprietà statistiche di uniformità (test Chi-quadro, test di Diehard).
 * Inidoneità crittografica: Un PRNG statistico non è crittograficamente sicuro. Osservando una finestra ridotta di output (es. 624 word a 32 bit per MT19937), un attaccante può ricostruire l'intero stato interno tramite algebra lineare su GF(2) e predire sia tutti i valori futuri sia tutti quelli passati.
 
 
@@ -511,7 +511,6 @@ Algoritmo deterministico che espande un seme breve ad alta entropia (tipicamente
 * **Next-Bit Test (Teorema di Yao, 1982):** Dati i primi k bit generati, non esiste alcun algoritmo efficiente in grado di predire il (k+1)-esimo bit con probabilità significativamente superiore a 1/2.
 * **Backtracking Resistance (Forward Secrecy):** Se lo stato interno del generatore viene compromesso al tempo t, deve essere computazionalmente impossibile ricostruire i bit generati ai tempi t' < t.
 * **Prediction Resistance (Backward Secrecy):** Se lo stato interno viene compromesso al tempo t, l'iniezione di nuova entropia fisica al tempo t + Delta t deve ripristinare completamente l'impredicibilità degli output futuri.
-
 
 
 ### Entropia di Shannon vs Min-Entropy
@@ -545,20 +544,18 @@ Basata su tre pool circolari mescolati tramite LFSR e funzioni di hash SHA-1: `i
 Un pool è semplicemente un buffer di memoria (un array di byte) nel kernel usato come "frullatore" per accumulare e concentrare l'incertezza proveniente dall'hardware. Quando arriva un nuovo dato rumoroso (es. il timestamp di un interrupt), il kernel non lo accoda semplicemente, ma lo mescola con tutto ciò che è già nel buffer tramite XOR, rotazioni bitwise e funzioni di hash (BLAKE2s). In questo modo l'incertezza di migliaia di eventi sporchi viene distillata in un unico blocco compatto ad alta densità di entropia. Ogni core della CPU ha un suo mini-buffer locale (fast_pool) per non rallentare gli interrupt con lock globali, che poi riversa periodicamente nel pool centrale.
 Nell'architettura legacy del kernel Linux (design originale di Matt Mackall, rimasto in vigore fino al kernel 4.8 / 5.17), i tre pool erano tre distinti buffer circolari in RAM organizzati su due livelli: un serbatoio centrale (input_pool) che raccoglieva il rumore hardware e due buffer di uscita paralleli (blocking_pool e nonblocking_pool) collegati ai due device user-space.
 
-input_pool (4096 bit / 512 byte) — Il serbatoio centrale:
-È l'unico buffer che riceve direttamente gli eventi grezzi dall'hardware (delta temporali degli interrupt, tastiera, mouse, dischi). Mescola ogni nuovo dato nei suoi 512 byte tramite un registro a scorrimento lineare (LFSR/GFSR) e aggiorna un contatore euristico dei bit di entropia accumulati. Lo user-space non legge mai direttamente da qui: l'input_pool serve solo a rifornire i due pool sottostanti.
+L'input_pool (4096 bit / 512 byte) e' il serbatoio centrale, l'unico buffer che riceve direttamente gli eventi grezzi dall'hardware (delta temporali degli interrupt, tastiera, mouse, dischi). Mescola ogni nuovo dato nei suoi 512 byte tramite un registro a scorrimento lineare (LFSR/GFSR) e aggiorna un contatore euristico dei bit di entropia accumulati. Lo user-space non legge mai direttamente da qui: l'input_pool serve solo a rifornire i due pool sottostanti.
 
-blocking_pool (1024 bit / 128 byte) — Il buffer dedicato a /dev/random:
-È un buffer secondario alimentato dall'input_pool. Quando un processo chiama read() su /dev/random, il kernel comprime il contenuto del blocking_pool tramite SHA-1 (re-iniettando metà dell'hash nel pool per backtracking resistance e consegnando l'altra metà all'utente) e decrementa il contatore di entropia. Quando il blocking_pool si svuota, chiede un travaso dall'input_pool; se anche l'input_pool scende sotto la soglia minima, il kernel sospende il thread chiamante (wait_event_interruptible) bloccando la read() finché nuovi interrupt hardware non ricaricano l'input_pool.
+Il blocking_pool (1024 bit / 128 byte) e' il buffer dedicato a /dev/random:
+un buffer secondario alimentato dall'input_pool. Quando un processo chiama read() su /dev/random, il kernel comprime il contenuto del blocking_pool tramite SHA-1 (re-iniettando metà dell'hash nel pool per backtracking resistance e consegnando l'altra metà all'utente) e decrementa il contatore di entropia. Quando il blocking_pool si svuota, chiede un travaso dall'input_pool; se anche l'input_pool scende sotto la soglia minima, il kernel sospende il thread chiamante (wait_event_interruptible) bloccando la read() finché nuovi interrupt hardware non ricaricano l'input_pool.
 
-nonblocking_pool (1024 bit / 128 byte) — Il buffer dedicato a /dev/urandom:
-È il secondo buffer di uscita, parallelo al blocking_pool e anch'esso rifornito dall'input_pool tramite SHA-1, ma governato da due regole opposte:
+Il nonblocking_pool (1024 bit / 128 byte) e' il buffer dedicato a /dev/urandom:
+e' il secondo buffer di uscita, parallelo al blocking_pool e anch'esso rifornito dall'input_pool tramite SHA-1, ma governato da due regole opposte:
 
-Riserva protetta: non può mai prosciugare l'input_pool. Se l'entropia nell'input_pool scende sotto una soglia di guardia (es. 128 bit), il travaso verso il nonblocking_pool si ferma per lasciare gli ultimi bit disponibili esclusivamente al blocking_pool.
+L'input pool non puo' mai essere prosciugato: se l'entropia nell'input_pool scende sotto una soglia di guardia (es. 128 bit), il travaso verso il nonblocking_pool si ferma per lasciare gli ultimi bit disponibili esclusivamente al blocking_pool.
+Se non riceve nuova entropia dall'input_pool, il nonblocking_pool non mette in attesa il processo, ma continua a frullare ciclicamente il proprio stato interno da 128 byte con SHA-1 (mescolando il contatore temporale del kernel) erogando byte senza sosta.
 
-Zero blocchi: se non riceve nuova entropia dall'input_pool, il nonblocking_pool non mette in attesa il processo, ma continua a frullare ciclicamente il proprio stato interno da 128 byte con SHA-1 (mescolando il contatore temporale del kernel) erogando byte senza sosta.
-
-Perché esistevano due pool di uscita separati:
+Perché esistevano due pool di uscita separati?
 Servivano a evitare che una lettura massiva su /dev/urandom (es. dd if=/dev/urandom of=/dev/null) potesse svuotare l'unico serbatoio di uscita, mandando in starvation (blocco permanente) i processi ad alta priorità crittografica che in quel momento stavano leggendo da /dev/random (come la generazione di chiavi SSH o PGP al boot). Quando il kernel ha sostituito l'estrazione SHA-1 con il cifrario a flusso ChaCha20 (4.8) e ha eliminato il contatore decrementale (5.17), blocking_pool e nonblocking_pool sono stati fusi e rimossi.
 
 
