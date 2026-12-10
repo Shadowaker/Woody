@@ -472,6 +472,7 @@ Il kernel Linux non ti dà errore ma estende virtualmente il file creando un cos
 
 
 # XXD
+
 Xxd è una utility Unix da riga di comando (distribuita insieme a vim) che legge un file o uno stream byte per byte e ne genera il dump esadecimale, oppure esegue l'operazione inversa (ricostruendo un binario da un dump hex tramite -r).Quando lo invoco con il flag -i (C include style): xxd -i stub.bin > stub.h
 legge i byte grezzi di stub.bin, converte ciascun byte nel corrispondente letterale esadecimale C (0x50, 0x57, ...) e genera direttamente un file sorgente C valido contenente due simboli:
 - un array unsigned char stub_bin[] = { ... }; con l'intera sequenza di opcode.
@@ -528,12 +529,22 @@ Ma a un attaccante non interessa la media: gli basta scommettere sempre su 0x000
 Gli standard crittografici (NIST SP 800-90B) adottano pertanto la Min-Entropy, cioe' la misura dell'incertezza definita sul caso peggiore (cioe' tenendo conto solo l'evento singolo più probabile di tutta la distribuzione e ignorando la media). Risponde alla domanda: "Qual è la probabilità massima che un attaccante indovini il valore al primo colpo scommettendo sull'esito più frequente?". Nell'esempio della lotteria truccata precedente, siccome l'esito più probabile esce 1 volta su 2 (50%), la min-entropy dell'intero generatore crolla a 1 solo bit. Per una chiave crittografica da 256 bit servono 256 bit di min-entropy (nessun singolo valore deve avere probabilità superiore a 1 su 2^256).
 Per generare una chiave simmetrica a 256 bit (come richiesta da ChaCha20 o AES-256) priva di bias sfruttabile, il pool di entropia del sistema operativo deve accumulare almeno 256 bit di min-entropia prima di inizializzare il CSPRNG.
 
----
 
 ## 2. Architettura di `/dev/urandom` nel Kernel Linux (`drivers/char/random.c`)
 
-Nel sistema operativo Linux, `/dev/random` e `/dev/urandom` (unlimited random) sono character device virtuali gestiti direttamente dal sottosistema drivers/char/random.c del kernel (senza alcun file fisico su disco):
-Quando un processo user-space invoca `open("/dev/urandom", O_RDONLY)` e successivamente `read(fd, key, 32)`, la chiamata attraversa il Virtual File System (VFS) ed esegue direttamente la routine `urandom_read()` in Ring 0.
+In Linux i dispositivi si dividono in block device (dischi, NVMe: trasferiscono dati a blocchi fissi da 512/4096 byte, supportano accesso casuale tramite lseek e passano per la page cache del kernel) e character device (tastiere, porte seriali, terminali: espongono un flusso sequenziale non bufferizzato di byte, senza indirizzamento a blocchi).
+Un device file in /dev non ha blocchi dati su disco: il suo inode contiene solo il tipo (S_IFCHR) e un intero a 32 bit (dev_t) diviso in due campi:
+- Major number (1) — quale driver risponde: identifica il driver del kernel incaricato di gestire quel file. In Linux il Major 1 è storicamente assegnato al driver mem (drivers/char/mem.c), che gestisce i dispositivi virtuali legati alla memoria e alla generazione dati.
+- Minor number (9) — quale specifica funzione del driver: viene passato come parametro al driver per distinguere i vari dispositivi che gestisce sotto lo stesso Major. Sotto Major 1 convivono infatti:
+    1, 1 --->  /dev/mem (memoria fisica)
+    1, 3 ---> /dev/null (scarta tutto ciò che scrivi, ritorna EOF in lettura)
+    1, 5 ---> /dev/zero (flusso infinito di byte 0x00)
+    1, 7 ---> /dev/full (ritorna sempre errore ENOSPC)
+    1, 8 ---> /dev/random
+    1, 9 ---> /dev/urandom
+    Quando faccio open("/dev/urandom"), il VFS legge la coppia (1, 9) dall'inode, cerca il driver registrato all'indice 1 nella tabella chrdevs[] del kernel, passa il minor 9 alla funzione memory_open() e aggancia al tuo file descriptor la struct file_operations specifica di urandom.
+Per il principio Unix "everything is a file", /dev/urandom appare nel filesystem (devtmpfs) come un file speciale con un proprio inode, permettendoci di usare le normali syscall POSIX (open, read, close). Tuttavia non corrisponde ad alcun hardware fisico né occupa spazio su disco: quando chiami read() su quel file descriptor, il Virtual File System (VFS) intercetta la chiamata e invoca direttamente una funzione C del kernel in Ring 0 (urandom_read()), che calcola i byte al volo in RAM e te li copia nel buffer.
+Nel sistema operativo Linux dunque, `/dev/random` e `/dev/urandom` (unlimited random) sono character device virtuali(o pseudo-device) gestiti direttamente dal sottosistema drivers/char/random.c del kernel (senza alcun file fisico su disco):quando un processo user-space invoca `open("/dev/urandom", O_RDONLY)` e successivamente `read(fd, key, 32)`, la chiamata attraversa il Virtual File System (VFS) ed esegue direttamente la routine `urandom_read()` in Ring 0.
 
 ### Evoluzione Storica e Rivoluzione Architetturale (Linux 4.8 --> 5.17+)
 
@@ -563,7 +574,6 @@ Servivano a evitare che una lettura massiva su /dev/urandom (es. dd if=/dev/uran
 
 
 
-
 2. **Era ChaCha20 CRNG (Kernel 4.8 – 5.16, Ted Ts'o):**
 SHA-1 viene abbandonato per l'estrazione e `/dev/urandom` viene migrato su un **CRNG (*Cryptographic Random Number Generator*)** basato sul cifrario a flusso **ChaCha20**, con pool locali per singola CPU (*per-CPU CRNG*) per eliminare la contesa sui lock nei sistemi multi-core. Resta tuttavia in vita il `blocking_pool` separato per `/dev/random`.
 
@@ -583,7 +593,6 @@ L'unica differenza residua tra i due device random e urandom risiede esclusivame
 | **CRNG non ancora inizializzato** (`crng_init < 2`, early boot) | **Blocca** il thread finché non sono raccolti 256 bit di entropia. | **Non blocca**: restituisce immediatamente byte pseudo-casuali (loggando un warning nel kernel ring buffer). | **Blocca** finché il CRNG non è inizializzato (comportamento ideale). |
 | **CRNG inizializzato** (`crng_init == 2`, normale operatività) | **Non blocca mai**; legge dal ChaCha20 CRNG. | **Non blocca mai**; legge dal ChaCha20 CRNG. | **Non blocca mai**; legge dal ChaCha20 CRNG. |
 
----
 
 ## 3. Raccolta dell'Entropia Fisica (*Entropy Harvesting*)
 
@@ -614,7 +623,6 @@ Su sistemi privi di periferiche I/O attive o in ambienti virtualizzati isolati d
 * **Early Boot:** Il bootloader (GRUB, systemd-boot) interroga il firmware UEFI (`EFI_RNG_PROTOCOL`) o legge un seed salvato allo spegnimento precedente e lo passa al kernel prima ancora che venga montato il filesystem root, garantendo che il CRNG sia già pronto (`crng_ready() == true`) prima dell'avvio del PID 1 (`init`/`systemd`).
 * **VM Snapshot Safety (`vmgenid`):** Quando una macchina virtuale viene clonata o ripristinata da uno snapshot, due istanze identiche ripartono con lo stesso identico stato di RAM. L'hypervisor notifica il kernel guest tramite un interrupt ACPI (`vmgenid` — *Virtual Machine Generation ID*), forzando un **re-seeding immediato** del CRNG affinché le due VM non generino mai la stessa chiave crittografica.
 
----
 
 ## 4. Pipeline Crittografica Interna: BLAKE2s e Fast-Key-Erasure ChaCha20
 
@@ -661,7 +669,6 @@ Per garantire la **Forward Secrecy** (resistenza al *backtracking*) anche nel ca
 Poiché la funzione di blocco di ChaCha20 è protetta dal *feed-forward* di Davies-Meyer (non invertibile), conoscere K_{t+1} non permette in alcun modo di risalire a K_t.
 4. **Consegna del keystream:** I restanti 32 byte vengono copiati nel buffer user-space tramite `copy_to_user()`. Se il processo ha richiesto più di 32 byte (es. N > 32), il kernel genera blocchi aggiuntivi incrementando il counter interno (`counter = 1, 2, ...`) sempre usando la chiave effimera K_t, poi azzera K_t dallo stack prima di restituire il controllo allo user-space.
 
----
 
 ## 5. Analisi Comparativa delle Interfacce User-Space
 
@@ -679,9 +686,27 @@ Nel contesto di un packer ELF scritto in C puro, l'apertura diretta di `/dev/ura
 
 1. Sfrutta direttamente il **ChaCha20 CSPRNG** del kernel Linux, garantendo che i 256 bit estratti possiedano la massima min-entropia disponibile sul sistema.
 2. Evita dipendenze da header/wrapper glibc più recenti (`<sys/random.h>` / `getrandom()`) mantenendo la piena conformità con le sole syscall POSIX standard (`open`, `read`, `close`).
-3. Il kernel Linux garantisce esplicitamente che qualsiasi lettura da `/dev/urandom` fino a 256 byte (`MAX_RW_COUNT` / fast path) sia **atomica e non interrompibile da segnali** (`EINTR`), restituendo sempre l'esatto numero di byte richiesti in un'unica invocazione.
+3. Il kernel Linux garantisce esplicitamente che qualsiasi lettura da `/dev/urandom` fino a 256 byte (`MAX_RW_COUNT` / fast path) sia:
+- **atomica** : l'operazione avviene come un unica transizione indivisibile rispetto ad altri thread o core che accedono allo stesso stato,perche' l'estrazione del blocco dal CRNG locale del core e la rotazione istantanea della chiave K(t)---> K(t+1) avvengono con preemption/interrupt disabilitati localmente,per cui non possono esserci race condition,perche' due thread non potranno leggere mai dallo stesso keystream.
+- **non interrompibile da segnali** (`EINTR`): normalmente, se un processo esegue una syscall lenta (es. read() su una socket, una pipe o un terminale) e riceve un segnale asincrono mentre è in attesa, il kernel interrompe la syscall a metà; read() ritorna -1 con errno = EINTR oppure ritorna meno byte di quelli richiesti, una short read, se ne aveva già copiati alcuni. 
+Nella programmazione del kernel, un **fast path** (percorso veloce) è un ramo condizionale dedicato al **caso comune e di piccole dimensioni** che esegue l'operazione in un solo colpo, saltando tutta l'infrastruttura pesante (loop multi-blocco, cessione volontaria della CPU allo scheduler, controllo dei segnali) necessaria invece nello **slow path** (percorso lento) per trasferimenti grandi.
 
----
+Dentro `drivers/char/random.c` (nella funzione `get_random_bytes_user()`), una `read()` su `/dev/urandom` prende strade diverse in base a quanti byte chiedo.
+Il kernel ha un `if` esplicito dedicato alle richieste che stanno dentro la dimensione della chiave di ChaCha20 (`CHACHA_KEY_SIZE` = 32 byte):
+
+1. **Blocco locale del core (`local_lock_irqsave`):** disabilita preemption e interrupt locali sulla CPU corrente affinché nessun altro thread o ISR possa toccare lo stato del CRNG mentre viene aggiornato.
+2. **Un solo blocco ChaCha20 (`crng_make_state`):** esegue una singola funzione di blocco di ChaCha20 da 64 byte: i primi 32 byte sovrascrivono la chiave del core (*Fast-Key-Erasure*), gli altri 32 byte vengono scritti in un buffer `tmp[32]` sullo stack del kernel.
+3. **Copia e uscita immediata:** riabilita gli interrupt, copia i 32 byte nel tuo buffer `key` in user-space (`copy_to_iter`), azzera `tmp` con `memzero_explicit()` e ritorna `32`. Non entra in nessun ciclo `while`, non interroga lo scheduler e non controlla segnali pendenti.
+
+Anche quando chiedo più di 32 byte (entrando nel ciclo che genera blocchi da 64 byte), l'ABI di Linux garantisce formalmente che qualsiasi `read()` su `/dev/urandom` **fino a 256 byte** venga completata atomica e indivisibile, senza mai essere interrotta da segnali POSIX (`EINTR`) né spezzata in una *short read* (meno byte di quelli richiesti). La soglia è fissata a 256 byte affinché chiunque legga chiavi crittografiche (128, 256 o 512 bit) ottenga sempre tutti i byte in una sola `read()` senza doverla avvolgere in un ciclo di retry.
+
+Se un processo chiede megabyte di byte casuali, generare tutto in un unico blocco continuo senza mai fermarsi congelerebbe quel core della CPU impedendo lo scheduling di altri processi e rendendo il processo immune anche a `Ctrl+C` (`SIGINT`). Oltre la soglia di guardia di 256 bytes, il ciclo di generazione attiva due controlli periodici:
+
+* **`cond_resched()`:** cede volontariamente la CPU allo scheduler del kernel se ci sono altri task pronti a girare.
+* **`signal_pending(current)`:** verifica se il processo ha ricevuto un segnale asincrono; in caso affermativo interrompe la generazione a metà, restituendo solo i byte copiati fino a quel momento (*short read*) oppure `-1` con `errno = EINTR` se non aveva ancora copiato nulla.
+
+Nel percorso veloce di /dev/urandom (<= 256 byte), il kernel non mette mai il thread in stato di attesa interrompibile (TASK_INTERRUPTIBLE) e non controlla signal_pending() a metà esecuzione: completa sempre la generazione e la copia di tutti i 32 byte prima di tornare in user-space (dove l'eventuale segnale pendente verrà poi gestito normalmente). restituendo sempre l'esatto numero di byte richiesti in un'unica invocazione.
+
 
 ## 6. Pitfall Operativi e Hardening della Gestione Chiavi in RAM
 

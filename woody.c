@@ -7,6 +7,9 @@
 #include "stub.h" // header generato dal xxd -i sul sorgente assembly dello stub
 #include <stdint.h>
 
+void ft_chacha20_xor(uint8_t *buf, size_t len, const uint8_t key[32],
+                     const uint8_t nonce[12]);
+
 int ft_memcmp(void *m1, void *m2, int n)
 {
     if (!m1 || !m2)
@@ -245,35 +248,23 @@ int main(int c, char **v)
     int urand_fd;
     int k;
 
-    /*
-     * Apertura di /dev/urandom in sola lettura:
-     * /dev/urandom e' un character device virtuale (major 1, minor 9, gestito da
-     * drivers/char/random.c) che interfaccia direttamente il ChaCha20 CSPRNG del
-     * kernel Linux (con algoritmo Fast-Key-Erasure di Bernstein).
-     * A differenza di PRNG deterministici user-space (es. rand/srand, predicibili)
-     * e del vecchio /dev/random pre-5.17 (soggetto a blocchi per starvation),
-     * /dev/urandom non blocca mai una volta inizializzato il pool al boot e
-     * fornisce bit con 256 bit di min-entropy alimentati da jitter degli interrupt
-     * hardware (RDTSC), RDRAND/RDSEED e jitterentropy.
-     */
+    // Apertura di /dev/urandom in sola lettura:/dev/urandom e' un character device virtuale che interfaccia direttamente il ChaCha20 CSPRNG del
+    // kernel Linux.
+
     urand_fd = open("/dev/urandom", O_RDONLY);
     if (urand_fd < 0)
     {
-        /*
-         * Se open fallisce (es. esaurimento file descriptor EMFILE/ENFILE o
-         * ambiente chroot/container privo di /dev), interrompo subito per evitare
-         * di cifrare il binario con byte spazzatura non inizializzati dello stack.
-         */
+        //  Se open fallisce (es. esaurimento file descriptor EMFILE/ENFILE o
+        // ambiente chroot/container privo di /dev), interrompo subito per evitare
+        // di cifrare il binario con byte spazzatura non inizializzati dello stack.
         munmap(mapped, (size_t)end);
         return 1;
     }
 
-    /*
-     * Estrazione atomica dei 32 byte (256 bit) di chiave per ChaCha20.
-     * Il kernel Linux garantisce che letture da /dev/urandom fino a 256 byte
-     * siano atomiche e non interrompibili da segnali (EINTR); verifico comunque
-     * che siano stati letti tutti e 32 i byte richiesti.
-     */
+    // Estrazione atomica dei 32 byte (256 bit) di chiave per ChaCha20.
+    // Il kernel Linux garantisce che letture da /dev/urandom fino a 256 byte
+    // siano atomiche e non interrompibili da segnali (EINTR); verifico comunque
+    // che siano stati letti tutti e 32 i byte richiesti per sicurezza estrema
     if (read(urand_fd, key, 32) != 32)
     {
         close(urand_fd);
@@ -281,21 +272,18 @@ int main(int c, char **v)
         return 1;
     }
 
-    /*
-     * Definizione delle sequenze sentinella (placeholder) da individuare e
-     * sovrascrivere nello stub appena copiato nel codecave (cave_ptr).
-     * Poiche' stub.s viene assemblato staticamente a compile-time (nasm -f bin),
-     * non puo' conoscere in anticipo i parametri specifici del binario target:
-     * - magic_delta (0xBBBBBBBBBBBBBBBB, 8 byte): verra' sostituito con crypt_delta
-     *   (int64_t), ovvero la distanza firmata tra stub_vaddr e crypt_vaddr. A
-     *   runtime lo stub la sommera' al proprio indirizzo effettivo (lea rdi, [rel _start])
-     *   per localizzare in RAM i byte cifrati in modo totalmente ASLR-safe.
-     * - magic_len (0xCCCCCCCCCCCCCCCC, 8 byte): verra' sostituito con crypt_len
-     *   (uint64_t), comunicando allo stub quanti byte decifrare prima del salto all'OEP.
-     * - magic_key (32 byte impostati a 0xDD): corrisponde allo slot riservato in
-     *   fondo allo stub (key: times 32 db 0xDD), in cui vengono iniettati i 32 byte
-     *   della chiave segreta appena estratta da /dev/urandom.
-     */
+    // Placeholders da individuare e sovrascrivere nello stub appena copiato nel codecave (cave_ptr).
+    // Poiche' stub.s viene assemblato staticamente a compile-time (nasm -f bin),
+    // non puo' conoscere in anticipo i parametri specifici del binario target:
+    // - magic_delta (0xBBBBBBBBBBBBBBBB, 8 byte): verra' sostituito con crypt_delta
+    //   (int64_t), ovvero la distanza firmata tra stub_vaddr e crypt_vaddr. A
+    //   runtime lo stub la sommera' al proprio indirizzo effettivo (lea rdi, [rel _start])
+    //   per localizzare in RAM i byte cifrati in modo totalmente ASLR-safe.
+    // - magic_len (0xCCCCCCCCCCCCCCCC, 8 byte): verra' sostituito con crypt_len
+    //   (uint64_t), comunicando allo stub quanti byte decifrare prima del salto all'OEP.
+    // - magic_key (32 byte impostati a 0xDD): corrisponde allo slot riservato in
+    //   fondo allo stub (key: times 32 db 0xDD), in cui vengono iniettati i 32 byte
+    //   della chiave segreta appena estratta da /dev/urandom
     uint64_t magic_delta = 0xBBBBBBBBBBBBBBBBULL;
     uint64_t magic_len = 0xCCCCCCCCCCCCCCCCULL;
     uint8_t magic_key[32];
@@ -304,11 +292,9 @@ int main(int c, char **v)
     while (k < 32)
         magic_key[k++] = 0xDD;
 
-    /*
-     * Scansione byte-per-byte dello stub iniettato in cave_ptr per patchare i
-     * placeholder a runtime. Il limite `stub_len - sizeof(uint64_t)` impedisce
-     * letture oltre la fine dello stub durante il confronto delle sentinelle a 64 bit.
-     */
+    // Scansiono byte level lo stub iniettato in cave_ptr per patchare i
+    // placeholder a runtime. Il limite stub_len - sizeof(uint64_t) impedisce
+    // letture oltre la fine dello stub durante il confronto dei placeholders a 64 bit
     i = 0;
     while (i <= stub_len - sizeof(uint64_t))
     {
@@ -316,16 +302,13 @@ int main(int c, char **v)
             ft_memcpy(cave_ptr + i, &crypt_delta, sizeof(int64_t));
         else if (!ft_memcmp(cave_ptr + i, &magic_len, sizeof(uint64_t)))
             ft_memcpy(cave_ptr + i, &crypt_len, sizeof(uint64_t));
-        /*
-         * Guardia di confine a 32 byte prima di confrontare magic_key per non
-         * sforare oltre stub_len; al match sovrascrivo i 32 byte 0xDD con key.
-         */
-        if (i <= stub_len - 32 && !ft_memcmp(cave_ptr + i, magic_key, 32))
+        //  Border guard a 32 byte prima di confrontare magic_key per non
+        // sforare oltre stub_len; al match sovrascrivo i 32 byte 0xDD con key.
+        if (stub_len >= 32 && i <= stub_len - 32 && !ft_memcmp(cave_ptr + i, magic_key, 32))
             ft_memcpy(cave_ptr + i, key, 32);
         i++;
     }
 
-    /* Rilascio del file descriptor di /dev/urandom per evitare FD leak */
     close(urand_fd);
 
     printf("key_value: ");

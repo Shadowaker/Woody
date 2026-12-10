@@ -1,28 +1,148 @@
-bits 64 ; assemblero' con nasm -f bin,e in questo caso nasm parte di default in modalita' 16 bit
+bits 64 ; assemblero' con nasm -f bin(flat binary),e in questo caso nasm parte di default in modalita' 16 bit
         ; e' quindi necessario specificare la dimensione dei registri della cpu esplicitamente
 
+; macro di appoggio per invocare la routine quarter_round sui 4 indici (0..15)
+; della matrice di lavoro work[16] allocata sullo stack a partire da [rsp + 64]
+; viene espansa testualmente da NASM prima di generare il codice macchina (esattamente come #define in C), sostituendo %1, %2, %3, %4 con i 4 
+; argomenti passati e valutando (%1 * 4) a compile-time come costante immediata dentro lo spiazzamento dell'istruzione lea
+%macro DO_QR 4
+    lea rdi, [rsp + 64 + (%1 * 4)]
+    lea rsi, [rsp + 64 + (%2 * 4)]
+    lea rdx, [rsp + 64 + (%3 * 4)]
+    lea rcx, [rsp + 64 + (%4 * 4)]
+    call qr
+%endmacro
+
 _start:
-    ; salvo tutti i registri caller saved volatili,compresi rcx e r11 che verranno sporcati dalla syscall
-    push rax  ; salvo rax per prima,cosi restera' in fondo allo stack
-    push rdi
-    push rsi 
-    push rdx
+    ; salvo TUTTI i registri(callee e caller saved),compresi rcx e r11 che verranno sporcati dalla syscall,
+    ; per lasciare lo stato della CPU identico a quello atteso dal _start originale (es. rdx = rtld_fini)
+    push rax  ; salvo rax per prima,cosi restera' in fondo allo stack nel frame salvato per lo scambio finale con xchg
+    push rbx
     push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
     push r8
     push r9
     push r10
     push r11
+    push r12
+    push r13
+    push r14
+    push r15
     pushfq    ; salva sullo stack lo stato dei registri RFLAGS
 
-    ; scrivo in stdout chiamando write
-    mov rax, 1
-    mov rdi, 1
+    ; stampo "....WOODY....\n" su stdout (syscall write = 1)
+    mov eax, 1  ; scrivere mov eax, 1 produce esattamente rax = 0x0000000000000001, ma risparmia il byte di prefisso REX.W (0x48) richiesto da mov rax, 1, 
+    ; riducendo la dimensione finale dello stub iniettato nel codecave.
+    mov edi, 1
     lea rsi, [rel msg]
-    mov rdx, 14
+    mov edx, 14
     syscall
 
+    ; alloco frame sullo stack (128 byte):
+    ;    [rsp + 0  .. rsp + 63]  -> state[16] (stato base ChaCha20: costanti, key, counter, nonce)
+    ;    [rsp + 64 .. rsp + 127] -> work[16]  (matrice di lavoro per i 20 round e keystream)
+    sub rsp, 128
+    cld                     ; garantisce direzione in avanti (DF = 0) per rep movsd/stosd
 
-    ; loop XOR, da fare,per adesso mi limito al dirottamento
+    ; word 0..3: costanti ASCII "expand 32-byte k" in little-endian
+    mov dword [rsp + 0],  0x61707865    ; "expa"
+    mov dword [rsp + 4],  0x3320646e    ; "nd 3"
+    mov dword [rsp + 8],  0x79622d32    ; "2-by"
+    mov dword [rsp + 12], 0x6b206574    ; "te k"
+
+    ; word 4..11: copia dei 32 byte (8 dword) della chiave patchata dal packer in [rel key]
+    lea rsi, [rel key]
+    lea rdi, [rsp + 16]
+    mov ecx, 8
+    rep movsd
+
+    ; word 12..15: block counter = 0 e nonce[3] = {0, 0, 0} (identici al packer C)
+    xor eax, eax
+    mov [rsp + 48], eax     ; counter = 0
+    mov [rsp + 52], eax     ; nonce[0] = 0
+    mov [rsp + 56], eax     ; nonce[1] = 0
+    mov [rsp + 60], eax     ; nonce[2] = 0
+
+    ; calcolo ASLR-safe dell'indirizzo base del segmento cifrato in RAM
+    lea r14, [rel _start]               ; indirizzo reale a runtime di stub_vaddr
+    mov rax, 0xBBBBBBBBBBBBBBBB         ; placeholder patchato con crypt_delta (int64_t)
+    add r14, rax                        ; r14 = base + crypt_vaddr (puntatore al buffer cifrato)
+    mov r15, 0xCCCCCCCCCCCCCCCC         ; placeholder patchato con crypt_len (uint64_t)
+
+    test r15, r15                       ; se crypt_len == 0, salto direttamente alla pulizia
+    jz .cleanup
+
+
+    .block_loop:
+    ; Copia state[0..15] -> work[0..15]
+    mov rsi, rsp
+    lea rdi, [rsp + 64]
+    mov ecx, 16
+    rep movsd
+
+    ; 20 round = 10 iterazioni di doppio round (4 colonne + 4 diagonali)
+    mov rbp, 10
+.round_loop:
+    ; Column rounds
+    DO_QR 0, 4, 8,  12
+    DO_QR 1, 5, 9,  13
+    DO_QR 2, 6, 10, 14
+    DO_QR 3, 7, 11, 15
+    ; Diagonal rounds
+    DO_QR 0, 5, 10, 15
+    DO_QR 1, 6, 11, 12
+    DO_QR 2, 7, 8,  13
+    DO_QR 3, 4, 9,  14
+
+    dec rbp
+    jnz .round_loop
+
+    ; ceed-forward: work[i] += state[i] (mod 2^32) per i = 0..15
+    xor ecx, ecx
+.add_state:
+    mov eax, [rsp + rcx*4] ; indirizzamento SIB (Scale-Index-Base): [rsp + 64 + rcx*4]
+    ; l'architettura x86-64 codifica in hardware un byte SIB direttamente dentro l'istruzione di accesso alla memoria che calcola Indirizzo effettivo = Base + (Index * Scale) + Displacement
+    ; Base :registro base(rsp)   Index: registro indice (rcx)   Scale: fattore di scala hardware fisso (1, 2, 4 o 8, corrispondente a uint8_t, uint16_t, uint32_t, uint64_t)      Displacement: offset costante a 8 o 32 bit (64),
+    ; permette di indicizzare un array di uint32_t sullo stack (work[rcx]) senza istruzioni extra di moltiplicazione o shift.
+    add [rsp + 64 + rcx*4], eax
+    inc ecx
+    cmp ecx, 16
+    jl .add_state
+
+    ; calcolo branchless dei byte da processare in questo blocco: rcx = min(64, r15)
+    ; cmovb (Conditional Move if Below): Copia r15 in rcx solo se il Carry Flag CF = 1 (ovvero r15 < 64 nel confronto unsigned imposto da cmp).
+    ; calcola min(64, r15) senza istruzioni di salto (jb), evitando qualsiasi branch misprediction nella pipeline della CPU 
+    ; per confronti signed si usa cmovl — Less — che controlla SF != OF; per unsigned si usa sempre cmovb — Below
+    mov rcx, 64
+    cmp r15, 64
+    cmovb rcx, r15
+
+    ; XOR in-place tra il keystream serializzato in [rsp + 64] e la RAM cifrata in [r14]
+    xor edx, edx
+.xor_loop:
+    mov al, [rsp + 64 + rdx]
+    xor [r14 + rdx], al
+    inc rdx
+    cmp rdx, rcx
+    jl .xor_loop
+
+    add r14, rcx                        ; avanza puntatore RAM
+    sub r15, rcx                        ; decrementa byte rimanenti
+    inc dword [rsp + 48]                ; incrementa il block counter a 32 bit
+    test r15, r15
+    jnz .block_loop
+
+.cleanup:
+    ; Zeroizzazione (memory scrubbing) dello stack frame prima di rilasciarlo,
+    ; per non lasciare chiave o keystream residui in RAM
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 32                         ; 32 dword = 128 byte
+    rep stosd
+    add rsp, 128
 
 
     ; salto all' OEP(ninja jump)
@@ -45,23 +165,62 @@ _start:
     
     ; ripristino i registri allo stato originale
     popfq  ; eseguire popfq dopo il precedente add rax, r11 e' essenziale perche' add modifica gli RFLAGS,ma eseguendo popfq dopo i flag modificati vengono subito sovrascritti con i flags originali
+    pop r15
+    pop r14
+    pop r13
+    pop r12
     pop r11
     pop r10
     pop r9
     pop r8
-    pop rcx
-    pop rdx
-    pop rsi
+    pop rbp
     pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
     ; per adesso non faccio pop rax,cosi' in cima allo stack rimane ancora il rax originale
 
-    ; scambio il contenuto di rax con quello che e' in cima allo stack,cosi che rax riprende il suo valore originale
+    ; scambio il contenuto di rax(OEP) con quello che e' in cima allo stack,cosi che rax riprende il suo valore originale
     ; e sullo stack ci finisce l'indirizzo OEP
     xchg rax, [rsp]
 
     ; ret fa un pop rsp dell'indirizzo in cima allo stack e ci salta dopo averlo messo in rip
     ; il programma vero parte,lo stack e' pulito e i registri intatti
     ret
+
+; subroutine Quarter Round RFC 8439:
+; Input: rdi = &a, rsi = &b, rdx = &c, rcx = &d (puntatori a uint32_t in work[])
+qr:
+    mov eax, [rdi]                      ; a
+    mov ebx, [rsi]                      ; b
+    mov r8d, [rdx]                      ; c
+    mov r9d, [rcx]                      ; d
+
+    add eax, ebx                        ; a += b
+    xor r9d, eax                        ; d ^= a
+    rol r9d, 16                         ; d <<<= 16   rol (Rotate Left): a differenza dello shift logico shl (che butta via i bit alti e riempie di zeri a destra), 
+    ; rol fa rientrare nei bit meno significativi (LSB) i bit che escono dai più significativi (MSB)
+    ; e' l'operazione fondamentale dei cifrari ARX perché è una permutazione invertibile che propaga ogni bit verso l'alto mantenendo intatta l'entropia, eseguita in 1 solo ciclo di clock dall'ALU.
+    add r8d, r9d                        ; c += d
+    xor ebx, r8d                        ; b ^= c
+    rol ebx, 12                         ; b <<<= 12
+
+    add eax, ebx                        ; a += b
+    xor r9d, eax                        ; d ^= a
+    rol r9d, 8                          ; d <<<= 8
+
+    add r8d, r9d                        ; c += d
+    xor ebx, r8d                        ; b ^= c
+    rol ebx, 7                          ; b <<<= 7
+
+    mov [rdi], eax
+    mov [rsi], ebx
+    mov [rdx], r8d
+    mov [rcx], r9d
+    ret
+
+
 
 msg: db "....WOODY....", 10
 ; perche' sto definendo la label msg alla fine del sorgente e non all'inizio come 
@@ -73,3 +232,4 @@ msg: db "....WOODY....", 10
 ; del decoder della cpu come mnemonici assembly,cioe' istruzioni,mandando tutto in SIGSEGV. Mettendo la label dopo ret invece,l'esecuzione partira' 
 ; dal byte 0 dello stub e proseguira' fino a ret,per poi saltare all'OEP originale. L'instruction pointer non puntera' mai ai bytes della label,che verranno 
 ; letti unicamente come dati tramite lo mnemonico lea
+key: times 32 db 0xDD                   ; slot da 32 byte patchato a runtime con la key
