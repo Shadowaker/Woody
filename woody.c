@@ -42,7 +42,7 @@ int h_parser(Elf64_Ehdr *header) // verifica la conformita' dell'header agli sta
     return 1; // header validato
 }
 
-int p_parser(Elf64_Phdr *ptable, int segments, off_t end, Elf64_Phdr **exec_phdr) // isola il solo segmento pt_load eseguibile
+int p_parser(Elf64_Phdr *ptable, int segments, off_t end, Elf64_Phdr **exec_phdr) // isola il solo segmento pt_load eseguibile RX
 {
     for (int i = 0; i < segments; i++) // itero su tutti i segmenti della Program Table
     {
@@ -85,13 +85,13 @@ int main(int c, char **v)
     int fd = open(v[1], O_RDONLY); // apro il file con permessi di sola lettura perche' iniettero' lo stub sulla copia privata creata in ram senza alterare l'eseguibile su disco
     if (fd < 0)
         return 1;
-    off_t end = lseek(fd, 0, SEEK_END);               // non posso usare fstat perche' vietata da subject,quindi calcolo la size del file sul disco usando lseek da un offset 0 a EOF
+    off_t end = lseek(fd, 0, SEEK_END);               // non posso usare fstat perche' non consentita da subject,quindi calcolo la size del file sul disco usando lseek da un offset 0 a EOF
     if (end == -1 || end < (off_t)sizeof(Elf64_Ehdr)) // il cast di size ad off_t e' necessario perche' off_t e' un signed int 64,mentre sizeof restituisce sempre un unsigned int 64bit
     {                                                 // se la size del file e' inferiore a 64 bytes,non puo' essere per certo un elf valido,perche' non avrebbe lo spazio nemmeno per il solo header elf
         close(fd);
         return 1;
     }
-    void *mapped = mmap(NULL, (size_t)end, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0); // mappo il file in ram con permessi RW e modifiche private(cioe' limitate alla ram,senza alcuna modifca all'eseguibile sul disco)
+    void *mapped = mmap(NULL, (size_t)end, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0); // mappo il file in ram con permessi RW e modifiche private(cioe' limitate alla ram,senza alcuna modifica all'eseguibile sul disco)
     // Non posso usare MAP_SHARED sul file sorgente perché il subject vieta di modificare l'eseguibile originale: e' quindi mandatorio creare un nuovo eseguibile woody
     close(fd);                // il fd sorgente non serve più una volta fatto mmap
     if (mapped == MAP_FAILED) // mapping fallito
@@ -127,7 +127,7 @@ int main(int c, char **v)
     // ma io ho bisogno di arrotondare per eccesso,cioe' ho bisogno del termine della pagina,per cui aggiungo 4095 prima di applicare la maschera
 
     // perche' posso usare l'offset del pt_load calcolato sul file sul disco come punto di partenza da cui trovare la fine del segmento in RAM?
-    // perch' nei sistemi UNIX X86/64 il kernel impone un vincolo rigido allo standard ELF : p_vaddr % 4096 == p_offset % 4096 ,
+    // perche' nei sistemi UNIX X86/64 il kernel impone un vincolo rigido allo standard ELF : p_vaddr % 4096 == p_offset % 4096 ,
     // ovvero la granularita' dell'allineamento deve essere uguale sul disco e in memoria,per cui il segmento ha lo stesso identico offset interno
     // alla pagina sia sul disco che quando mappato da mmap in memoria virtuale
     off_t page_boundary = (pt_load_end + 4095) & ~4095;
@@ -143,9 +143,7 @@ int main(int c, char **v)
     // Calcolare il min tra il boundary e l'EOF serve nel caso in cui end < page_boundary(come in molti binari stripped privi di section header table,dove il segmento eseguibile
     // termina esattamente a EOF,cioe' end),caso in cui,visto che mmap mappa un oggetto lungo end bytes,se provassi a leggere o scrivere oltre end il kernel finirebbe per uccidere il processo
     // con SIGBUS;il calcolo di min garantisce che codecave size corrisponda esattamente ai bytes che esistono fisicamente nel file mappato
-    if (codecave_size < stub_len) // la codecave e' troppo piccola da poter contenere lo stub,eventualita' rarissima che per adesso non prendo in considerazione
-    // perche' affrontarla significherebbe dover ricostruire manualmente l'intera struttura del file ELF creando ad hoc una codecave custom per lo stub,compito che va ben oltre
-    // le mie attuali capacita' e lo scope del progetto
+    if (codecave_size < stub_len) // DAN FALLBACK
     {
         munmap(mapped, (size_t)end);
         return 1;
@@ -161,7 +159,7 @@ int main(int c, char **v)
     // non esistono ancora quando compilo il packer: li scopro solo a runtime quando analizzo il binario target. Il placeholder serve quindi a prenotare degli slot vuoti dentro l'array di byte dello stub da riempire a runtime.
     uint64_t magic = 0xAAAAAAAAAAAAAAAAULL; // vado alla ricerca del placeholder che ho piazzato nello stub.s e che ho appena copiato nell'eseguibile in ram
     unsigned int i = 0;
-    while (i <= stub_len - sizeof(uint64_t)) // Scorro lo stub appena copiato nel codecave byte per byte alla ricerca degli 8 byte sentinella
+    while (i <= stub_len - sizeof(uint64_t)) // Scorro lo stub appena copiato nel codecave byte per byte alla ricerca degli 8 bytes sentinella
     {
         if (!ft_memcmp(cave_ptr + i, &magic, sizeof(uint64_t))) // trovato l'offset esatto del placeholder
         {
@@ -178,15 +176,15 @@ int main(int c, char **v)
     // Quando lancio l'eseguibile woody modificato,il kernel legge Elf64_Ehdr e Elf64_Phdr dal disco prima di mappare la RAM e prima di eseguire lo stub.
     // Se cifrassi a partire da exec_phdr->p_offset (0x0), distruggerei il magic number \x7fELF e i descrittori dei segmenti su disco: il kernel rifiuterebbe l'esecuzione all'istante con Exec format error (ENOEXEC).
     // crypt_offset serve a garantire che l'inizio della cifratura non invada mai i primi `e_phoff + e_phnum * sizeof(Elf64_Phdr)` byte del file,somma che io chiamero' headers_end e che corrisponde alla somma
-    // degli offset della program header table(che corrisponde alla fine dell'header + la size di ogni segmento della phtable(56 bytes) * il numero di segmenti
+    // dell'offset della phtable(cioe' dove finisce l'header e inizia la phtable) + dimensione della program header table(che corrisponde alla size di ogni segmento della phtable(56 bytes) * il numero di segmenti)
 
     size_t headers_end = header->e_phoff + (header->e_phnum * sizeof(Elf64_Phdr)); // offset header + somma della size di tutti i segmenti della phtable
 
     // entry_offset e code_page servono a trovare dove inizia davvero il codice eseguibile sul file senza usare la Section Header Table (che in un binario sottoposto a strip può essere completamente assente). L'unico riferimento garantito al
-    // codice in qualsiasi ELF valido è l'OEP header->e_entry (l'indirizzo virtuale in RAM di _start), un virtual address assoluto:se gli sottraggo il vaddr del ptload eseguibile,anche lui un indirizzo assoluto,ottengo la posizione relativa dell'OEP
+    // codice in qualsiasi ELF valido è l'OEP header->e_entry (l'indirizzo virtuale in RAM di _start), un virtual address assoluto: se gli sottraggo il vaddr del ptload eseguibile,anche lui un indirizzo assoluto,ottengo la posizione relativa dell'OEP
     // rispetto all' ptload eseguibile; se a quella differenza sommo l'offset del exec-phdr ottengo come risultato l'offset dell'entry point.
     // In ogni segmento PT_LOAD la distanza dall'inizio del segmento e' identica su disco e in ram : e_entry - p_vaddr = entry_offset - p_offset. Da qui si ricava facilmente la formula:
-    if (header->e_entry < exec_phdr->p_vaddr || header->e_entry >= exec_phdr->p_vaddr + exec_phdr->p_filesz) // in caso di binario malformato con entrypoint fuori dal segmento eseguibile,la sottraizione
+    if (header->e_entry < exec_phdr->p_vaddr || header->e_entry >= exec_phdr->p_vaddr + exec_phdr->p_filesz) // in caso di binario malformato con entrypoint fuori dal segmento eseguibile,la sottrazione per
     // il calcolo di entry_offset genererebbe underflow su uint64_t. Il check esclude il caso limite
     {
         munmap(mapped, (size_t)end);
@@ -211,7 +209,7 @@ int main(int c, char **v)
     // In questo caso la cifratura parte da code_page saltando l'intera prima pagina dei metadati.
     // 3) BINARIO MINIMALISTA ASSEMBLY PURO(es. nasm + ld senza libc né allineamento a 4096 ne' linker dinamico): un eseguibile raw con 1 solo PT_LOAD R-X a p_offset = 0x0, 1 solo Program Header (headers_end = 64 + 56 = 0x78) e _start piazzato subito dopo a entry_offset . Header,metadati e codice eseguibile finiscono tutti mappati nella stessa pagina,
     // quindi per code_page, essendo minore di 4096, l'arrotondamento per difetto torna a 0. Qui non ci sono sezioni .interp o .dynsym da proteggere, ma partire da code_page farebbe un danno: cifrerei in sostanza l'intero eseguibile.Vince headers_end: impedisce a code_page di sovrascrivere Elf64_Ehdr e Elf64_Phdr.
-    // IN SINTESI questi due if selezionano semplicemente il massimo tra { exec_phdr->p_offset, headers_end, code_page } per proteggere sempre ciò che sta prima del codice in tutti e tre i layout ELF possibili.
+    // IN SINTESI questi due if selezionano semplicemente il massimo tra { exec_phdr->p_offset, headers_end, code_page } per proteggere sempre ciò che sta prima del codice eseguibile in tutti e tre i layout ELF possibili.
     off_t crypt_offset = exec_phdr->p_offset;
     if ((off_t)headers_end > crypt_offset)
         crypt_offset = (off_t)headers_end;
@@ -225,21 +223,33 @@ int main(int c, char **v)
         munmap(mapped, (size_t)end);
         return 1;
     }
-    size_t crypt_len = (size_t)(pt_load_end - crypt_offset);
-    uint64_t crypt_vaddr = exec_phdr->p_vaddr + (uint64_t)(crypt_offset - exec_phdr->p_offset);
-    int64_t crypt_delta = (int64_t)crypt_vaddr - (int64_t)stub_vaddr;
-    exec_phdr->p_filesz += stub_len; // perche' modifico anche filesz se l'iniezione dello stub e' avvenuta solo nella memoria ram mappata da mmap?
+
+    // crypt offset e' l'offset del primo byte sicuro del segmento eseguibile da cui si puo' iniziare a cifrare senza corrompere altro codice non eseguibile
+    // pt_load_end e' l'offset di dove finisce l'unico ptload eseguibile,che corrisponde in genere anche all'offset di dove iniziamo a copiare lo stub nella codecave
+    // quindi la lunghezza del segmento da criptare sara' pari alla differenza tra questi due offset,cosi' da non cifrare codice/metadati non eseguibili e al tempo stesso non cifrare lo stub stesso,che deve rimanere in chiaro
+    size_t crypt_len = (size_t)(pt_load_end - crypt_offset); 
+
+    uint64_t crypt_vaddr = exec_phdr->p_vaddr + (uint64_t)(crypt_offset - exec_phdr->p_offset); // virtual adress del punto di inizio della criptazione
+    
+    int64_t crypt_delta = (int64_t)crypt_vaddr - (int64_t)stub_vaddr; // delta runtime tra vaddr di inizio della encryption e vaddr di stub injection
+    
+    // perche' modifico anche filesz se l'iniezione dello stub e' avvenuta solo nella memoria ram mappata da mmap?
     // perche' io devo creare un NUOVO eseguibile,woody,dove lo stub fisicamente si trova anche sul disco al posto di alcuni degli zeri di padding
     // quando lancero' woody ,il kernel lo carichera' dal disco in ram leggendo l'header elf: filesz dira' al kernel quanti bytes leggere dal disco e copiare
     // in ram,mentre memsz dira' quanta memoria riservare a quel segmento. Se aumentassi solo memsz lasciando filesz invariato,il kernel ignorerebbe i bytes dello
     // stub salvati nella codecave,e,trovando memsz > filesz,riempirebbe automaticaente la differenza con degli 0 di padding(e' lo stesso meccanismo con cui nasce la sezione .bss),
     // annullando di fatto i miei tentativi di stub injection
+    exec_phdr->p_filesz += stub_len; 
+    
     exec_phdr->p_memsz += stub_len;
-    header->e_entry = stub_vaddr; // nuovo entry point: il vecchio entrypoint NON corrisponde al primo byte dell'eseguibile,che fa parte dell'header elf
+
+    // nuovo entry point: il vecchio entrypoint NON corrisponde al primo byte dell'eseguibile,che fa parte dell'header elf
     // e non e' eseguibile; l'OEP e' l'indirizzo virtuale della funzione _start dell'ambiente di bootstrap della libc che inizializza l'ambiente e poi chiama main
     // quando lancero' il nuovo eseguibile woody il kernel carichera' il programma ad un indirizzo base random e fara' partire l'instruction pointer da base + stub_vaddr
     // Ma terminata l'esecuzione dello stub(che stampa su stdout) la cpu dovra' proseguire col programma originale,ma avendo modificato l'entry point dell'eseguibile sul disco non puo'
     // piu' ricavarlo dall'header elf,per cui l'unico modo e' che il packer abbia salvato nello stub stesso quale e' l'offset tra lo stub_vaddr e l'OEP(lo _start della libc),cioe' l'oep_delta
+    header->e_entry = stub_vaddr; 
+    
     exec_phdr->p_flags |= PF_W; // visto che lo stub dovra' decifrare in RAM i byte del segmento eseguibile (R-X), devo aggiungergli i permessi di scrittura per permettere che cio' avvenga,
     // il kernel genererebbe SIGSEGV in caso contrario
 
@@ -248,21 +258,19 @@ int main(int c, char **v)
     int urand_fd;
     int k;
 
-    // Apertura di /dev/urandom in sola lettura:/dev/urandom e' un character device virtuale che interfaccia direttamente il ChaCha20 CSPRNG del
-    // kernel Linux.
-
-    urand_fd = open("/dev/urandom", O_RDONLY);
+   
+    urand_fd = open("/dev/urandom", O_RDONLY);  // apertura di /dev/urandom in sola lettura:
     if (urand_fd < 0)
     {
-        //  Se open fallisce (es. esaurimento file descriptor EMFILE/ENFILE o
+        //  se open fallisce (es. esaurimento file descriptor EMFILE/ENFILE o
         // ambiente chroot/container privo di /dev), interrompo subito per evitare
         // di cifrare il binario con byte spazzatura non inizializzati dello stack.
         munmap(mapped, (size_t)end);
         return 1;
     }
 
-    // Estrazione atomica dei 32 byte (256 bit) di chiave per ChaCha20.
-    // Il kernel Linux garantisce che letture da /dev/urandom fino a 256 byte
+    // estrazione atomica dei 32 byte (256 bit) di chiave per ChaCha20.
+    // il kernel Linux gia' garantisce by design che letture da /dev/urandom fino a 256 byte
     // siano atomiche e non interrompibili da segnali (EINTR); verifico comunque
     // che siano stati letti tutti e 32 i byte richiesti per sicurezza estrema
     if (read(urand_fd, key, 32) != 32)
@@ -272,12 +280,12 @@ int main(int c, char **v)
         return 1;
     }
 
-    // Placeholders da individuare e sovrascrivere nello stub appena copiato nel codecave (cave_ptr).
-    // Poiche' stub.s viene assemblato staticamente a compile-time (nasm -f bin),
+    // placeholders da individuare e sovrascrivere nello stub appena copiato nel codecave (cave_ptr).
+    // poiche' stub.s viene assemblato staticamente a compile-time (nasm -f bin),
     // non puo' conoscere in anticipo i parametri specifici del binario target:
     // - magic_delta (0xBBBBBBBBBBBBBBBB, 8 byte): verra' sostituito con crypt_delta
-    //   (int64_t), ovvero la distanza firmata tra stub_vaddr e crypt_vaddr. A
-    //   runtime lo stub la sommera' al proprio indirizzo effettivo (lea rdi, [rel _start])
+    //   (int64_t), ovvero la distanza firmata tra crypt_vaddr e stub_vaddr. A
+    //   runtime lo stub la sommera' al proprio indirizzo effettivo (lea r14, [rel _start])
     //   per localizzare in RAM i byte cifrati in modo totalmente ASLR-safe.
     // - magic_len (0xCCCCCCCCCCCCCCCC, 8 byte): verra' sostituito con crypt_len
     //   (uint64_t), comunicando allo stub quanti byte decifrare prima del salto all'OEP.
@@ -288,11 +296,15 @@ int main(int c, char **v)
     uint64_t magic_len = 0xCCCCCCCCCCCCCCCCULL;
     uint8_t magic_key[32];
 
+    // in fondo allo stub.s ho riservato un segnaposto da 32bytes inizializzati a 0xDD
+    // a runtime il packer riempie l'array magic key con la stessa sequenza di bytes,in maniera tale 
+    // che dopo possa avviare un memcmp per identificare quella sequenza nello stub iniettato e sovrascriverlo
+    // con la key estratta da urandom
     k = 0;
     while (k < 32)
         magic_key[k++] = 0xDD;
 
-    // Scansiono byte level lo stub iniettato in cave_ptr per patchare i
+    // scansiono byte level lo stub iniettato in cave_ptr per patchare i
     // placeholder a runtime. Il limite stub_len - sizeof(uint64_t) impedisce
     // letture oltre la fine dello stub durante il confronto dei placeholders a 64 bit
     i = 0;
@@ -302,7 +314,7 @@ int main(int c, char **v)
             ft_memcpy(cave_ptr + i, &crypt_delta, sizeof(int64_t));
         else if (!ft_memcmp(cave_ptr + i, &magic_len, sizeof(uint64_t)))
             ft_memcpy(cave_ptr + i, &crypt_len, sizeof(uint64_t));
-        //  Border guard a 32 byte prima di confrontare magic_key per non
+        // border guard a 32 byte prima di confrontare magic_key per non
         // sforare oltre stub_len; al match sovrascrivo i 32 byte 0xDD con key.
         if (stub_len >= 32 && i <= stub_len - 32 && !ft_memcmp(cave_ptr + i, magic_key, 32))
             ft_memcpy(cave_ptr + i, key, 32);
@@ -322,6 +334,10 @@ int main(int c, char **v)
     // la funzione e' stata gia' wrappata per usare 0 come counter
     ft_chacha20_xor((uint8_t *)mapped + crypt_offset, crypt_len, key, nonce);
 
+    volatile uint8_t *vkey = (volatile uint8_t *)key; // zeroizzazione della key
+    k = 0;
+    while (k < 32)
+        vkey[k++] = 0;
     int output = open("woody", O_CREAT | O_WRONLY | O_TRUNC, 0755); // creo l'eseguibile woody con permessi rwxr-xr-x
     if (output < 0)
     {
