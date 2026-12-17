@@ -92,7 +92,7 @@ int main(int c, char **v)
         return 1;
     }
     void *mapped = mmap(NULL, (size_t)end, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0); // mappo il file in ram con permessi RW e modifiche private(cioe' limitate alla ram,senza alcuna modifica all'eseguibile sul disco)
-    // Non posso usare MAP_SHARED sul file sorgente perché il subject vieta di modificare l'eseguibile originale: e' quindi mandatorio creare un nuovo eseguibile woody
+    // Non posso usare MAP_SHARED sul file sorgente perché il subject vieta di modificare l'eseguibile originale passato come argomento v[1]: e' quindi mandatorio creare un nuovo eseguibile woody
     close(fd);                // il fd sorgente non serve più una volta fatto mmap
     if (mapped == MAP_FAILED) // mapping fallito
         return 1;
@@ -118,7 +118,10 @@ int main(int c, char **v)
         munmap(mapped, (size_t)end);
         return 1;
     }
+
     off_t pt_load_end = exec_phdr->p_offset + exec_phdr->p_filesz; // calcolo l'offset della fine del segmento pt_load eseguibile
+
+    // calcolo l'offset della pagina in cui il segmento pt_load eseguibile e' mappato
     // il kernel mappa i segmenti pt_load allineando gli indirizzi a multipli di 4096
     // dal momento che le dimensioni delle pagine sono generalmente 4096 bytes(2 ^ 12),un offset o indirizzo perfettamente allineato deve avere i 12 bit LSB impostati a zero
     // il NOT bitwise di 4095 accende tutti i bit dopo il 12esimo,lasciando i 12 bit lsb impostati a 0
@@ -130,17 +133,18 @@ int main(int c, char **v)
     // perche' nei sistemi UNIX X86/64 il kernel impone un vincolo rigido allo standard ELF : p_vaddr % 4096 == p_offset % 4096 ,
     // ovvero la granularita' dell'allineamento deve essere uguale sul disco e in memoria,per cui il segmento ha lo stesso identico offset interno
     // alla pagina sia sul disco che quando mappato da mmap in memoria virtuale
-    off_t page_boundary = (pt_load_end + 4095) & ~4095;
+    off_t page_boundary = (pt_load_end + 4095) & ~4095; // calcolo l'offset della pagina in cui il segmento pt_load eseguibile e' mappato
+
     size_t codecave_size = min(page_boundary, end) - pt_load_end; // il zero padding si estende dalla fine del segmento pt_load fino al prossimo limite di pagina
-    // ma il problema e' che il segmento pt_load eseguibile RX non e' l'unico ad essere caricato in memoria,ma vengono caricati tutti gli altri
+    // ma il problema e' che il segmento pt_load eseguibile RX non e' l'unico ad essere caricato in memoria al momento dell'esecuzione dell'eseguibile,ma vengono caricati tutti gli altri pt_load dotati di permessi diversi
     // Dopo la fine del segmento eseguibile(pt_load_end) possono dunque succedere due cose sul file sul fisco:
     // 1) CASO NORMALE : il file sul disco non finisce a pt_load_end,quindi quando il segmento pt_load eseguibile viene mappato in ram,tra la sua end e la fine della pagina
     // in cui solo lui e' mappato,il linker lascia lo zero padding affinche' i segmenti pt_load successivi possano iniziare con la pagina gia' allineata a multipli di 4096 bytes.
     // in sintesi pt_load_end < page_boundary < EOF
-    // 2) EDGE CASE : lo pt_load eseguibile e' l'ultimo segmento del file,quindi pt_load_end < EOF < page_boundary; quando il kernel carica l'eseguibile per eseguirlo
-    // allochera' comunque fino a page_boundary,riempendo con zeri l'intervallo tra eof e boundary. Ma il mio packer ha mappato solo i bytes fino a EOF(end) e riscrivera' nel nuovo eseguibile
+    // 2) EDGE CASE : il pt_load eseguibile e' l'ultimo segmento del file, quindi pt_load_end < EOF < page_boundary; quando il kernel carica l'eseguibile per eseguirlo
+    // allochera' comunque fino a page_boundary,riempendo con zeri l'intervallo tra EOF e boundary. Ma il mio packer ha mappato solo i bytes fino a EOF(end) e riscrivera' nel nuovo eseguibile
     // solo end bytes. Tutto quello che sta dopo end non puo' essere toccato in mmap (darebbe SIGBUS) e sopratutto non deve esistere nel nuovo binario woody.
-    // Calcolare il min tra il boundary e l'EOF serve nel caso in cui end < page_boundary(come in molti binari stripped privi di section header table,dove il segmento eseguibile
+    // Calcolare il min tra il boundary e l'EOF serve nel caso in cui EOF < page_boundary(come in molti binari stripped privi di section header table,dove il segmento eseguibile
     // termina esattamente a EOF,cioe' end),caso in cui,visto che mmap mappa un oggetto lungo end bytes,se provassi a leggere o scrivere oltre end il kernel finirebbe per uccidere il processo
     // con SIGBUS;il calcolo di min garantisce che codecave size corrisponda esattamente ai bytes che esistono fisicamente nel file mappato
     if (codecave_size < stub_len) // DAN FALLBACK
@@ -148,7 +152,8 @@ int main(int c, char **v)
         munmap(mapped, (size_t)end);
         return 1;
     }
-    uint64_t stub_vaddr = exec_phdr->p_vaddr + exec_phdr->p_filesz;     // l'indirizzo a cui devo iniettare lo stub corrisponde esattamente alla fine del segmento pt_load eseguibile
+
+    uint64_t stub_vaddr = exec_phdr->p_vaddr + exec_phdr->p_filesz;     // l'indirizzo assoluto a cui devo iniettare lo stub corrisponde esattamente alla fine del segmento pt_load eseguibile
     int64_t oep_delta = (int64_t)header->e_entry - (int64_t)stub_vaddr; // la distanza,ovviamente negativa,tra l'OEP originale e il punto di iniezione dello stub
 
     unsigned char *cave_ptr = (unsigned char *)mapped + pt_load_end; // per eseguire la copia dallo stub.h all'inizio della codecave ho bisogno di procedere byte level,da qui il cast ad unsigned char
@@ -182,7 +187,7 @@ int main(int c, char **v)
 
     // entry_offset e code_page servono a trovare dove inizia davvero il codice eseguibile sul file senza usare la Section Header Table (che in un binario sottoposto a strip può essere completamente assente). L'unico riferimento garantito al
     // codice in qualsiasi ELF valido è l'OEP header->e_entry (l'indirizzo virtuale in RAM di _start), un virtual address assoluto: se gli sottraggo il vaddr del ptload eseguibile,anche lui un indirizzo assoluto,ottengo la posizione relativa dell'OEP
-    // rispetto all' ptload eseguibile; se a quella differenza sommo l'offset del exec-phdr ottengo come risultato l'offset dell'entry point.
+    // rispetto all' ptload eseguibile; se a quella differenza sommo l'offset del exec-phdr ottengo come risultato l'offset relativo dell'entry point.
     // In ogni segmento PT_LOAD la distanza dall'inizio del segmento e' identica su disco e in ram : e_entry - p_vaddr = entry_offset - p_offset. Da qui si ricava facilmente la formula:
     if (header->e_entry < exec_phdr->p_vaddr || header->e_entry >= exec_phdr->p_vaddr + exec_phdr->p_filesz) // in caso di binario malformato con entrypoint fuori dal segmento eseguibile,la sottrazione per
     // il calcolo di entry_offset genererebbe underflow su uint64_t. Il check esclude il caso limite
@@ -227,20 +232,20 @@ int main(int c, char **v)
     // crypt offset e' l'offset del primo byte sicuro del segmento eseguibile da cui si puo' iniziare a cifrare senza corrompere altro codice non eseguibile
     // pt_load_end e' l'offset di dove finisce l'unico ptload eseguibile,che corrisponde in genere anche all'offset di dove iniziamo a copiare lo stub nella codecave
     // quindi la lunghezza del segmento da criptare sara' pari alla differenza tra questi due offset,cosi' da non cifrare codice/metadati non eseguibili e al tempo stesso non cifrare lo stub stesso,che deve rimanere in chiaro
-    size_t crypt_len = (size_t)(pt_load_end - crypt_offset); 
+    size_t crypt_len = (size_t)(pt_load_end - crypt_offset);
 
-    uint64_t crypt_vaddr = exec_phdr->p_vaddr + (uint64_t)(crypt_offset - exec_phdr->p_offset); // virtual adress del punto di inizio della criptazione
-    
+    uint64_t crypt_vaddr = exec_phdr->p_vaddr + (uint64_t)(crypt_offset - exec_phdr->p_offset); // virtual address del punto di inizio della criptazione
+
     int64_t crypt_delta = (int64_t)crypt_vaddr - (int64_t)stub_vaddr; // delta runtime tra vaddr di inizio della encryption e vaddr di stub injection
-    
+
     // perche' modifico anche filesz se l'iniezione dello stub e' avvenuta solo nella memoria ram mappata da mmap?
     // perche' io devo creare un NUOVO eseguibile,woody,dove lo stub fisicamente si trova anche sul disco al posto di alcuni degli zeri di padding
     // quando lancero' woody ,il kernel lo carichera' dal disco in ram leggendo l'header elf: filesz dira' al kernel quanti bytes leggere dal disco e copiare
     // in ram,mentre memsz dira' quanta memoria riservare a quel segmento. Se aumentassi solo memsz lasciando filesz invariato,il kernel ignorerebbe i bytes dello
     // stub salvati nella codecave,e,trovando memsz > filesz,riempirebbe automaticaente la differenza con degli 0 di padding(e' lo stesso meccanismo con cui nasce la sezione .bss),
     // annullando di fatto i miei tentativi di stub injection
-    exec_phdr->p_filesz += stub_len; 
-    
+    exec_phdr->p_filesz += stub_len;
+
     exec_phdr->p_memsz += stub_len;
 
     // nuovo entry point: il vecchio entrypoint NON corrisponde al primo byte dell'eseguibile,che fa parte dell'header elf
@@ -248,8 +253,8 @@ int main(int c, char **v)
     // quando lancero' il nuovo eseguibile woody il kernel carichera' il programma ad un indirizzo base random e fara' partire l'instruction pointer da base + stub_vaddr
     // Ma terminata l'esecuzione dello stub(che stampa su stdout) la cpu dovra' proseguire col programma originale,ma avendo modificato l'entry point dell'eseguibile sul disco non puo'
     // piu' ricavarlo dall'header elf,per cui l'unico modo e' che il packer abbia salvato nello stub stesso quale e' l'offset tra lo stub_vaddr e l'OEP(lo _start della libc),cioe' l'oep_delta
-    header->e_entry = stub_vaddr; 
-    
+    header->e_entry = stub_vaddr;
+
     exec_phdr->p_flags |= PF_W; // visto che lo stub dovra' decifrare in RAM i byte del segmento eseguibile (R-X), devo aggiungergli i permessi di scrittura per permettere che cio' avvenga,
     // il kernel genererebbe SIGSEGV in caso contrario
 
@@ -258,8 +263,7 @@ int main(int c, char **v)
     int urand_fd;
     int k;
 
-   
-    urand_fd = open("/dev/urandom", O_RDONLY);  // apertura di /dev/urandom in sola lettura:
+    urand_fd = open("/dev/urandom", O_RDONLY); // apertura di /dev/urandom in sola lettura:
     if (urand_fd < 0)
     {
         //  se open fallisce (es. esaurimento file descriptor EMFILE/ENFILE o
@@ -297,7 +301,7 @@ int main(int c, char **v)
     uint8_t magic_key[32];
 
     // in fondo allo stub.s ho riservato un segnaposto da 32bytes inizializzati a 0xDD
-    // a runtime il packer riempie l'array magic key con la stessa sequenza di bytes,in maniera tale 
+    // a runtime il packer riempie l'array magic key con la stessa sequenza di bytes,in maniera tale
     // che dopo possa avviare un memcmp per identificare quella sequenza nello stub iniettato e sovrascriverlo
     // con la key estratta da urandom
     k = 0;
@@ -338,6 +342,7 @@ int main(int c, char **v)
     k = 0;
     while (k < 32)
         vkey[k++] = 0;
+        
     int output = open("woody", O_CREAT | O_WRONLY | O_TRUNC, 0755); // creo l'eseguibile woody con permessi rwxr-xr-x
     if (output < 0)
     {

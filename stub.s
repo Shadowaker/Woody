@@ -5,7 +5,8 @@ bits 64 ; assemblero' con nasm -f bin(flat binary),e in questo caso nasm parte d
 ; della matrice di lavoro work[16] allocata sullo stack a partire da [rsp + 64]
 ; viene espansa testualmente da NASM prima di generare il codice macchina (esattamente come #define in C), sostituendo %1, %2, %3, %4 con i 4 
 ; argomenti passati e valutando (%1 * 4) a compile-time come costante immediata dentro lo spiazzamento dell'istruzione lea
-%macro DO_QR 4
+; nei primi 64 byte ([rsp + 0 .. rsp + 63]) tengo la copia intatta di state[16] necessaria sia per il feed-forward finale sia per cifrare/decifrare i blocchi successivi
+%macro DO_QR 4 ; il 4 segnala al preprocessore testuale integrato in nasm che la macro accetta 4 argomenti posizionali
     lea rdi, [rsp + 64 + (%1 * 4)]
     lea rsi, [rsp + 64 + (%2 * 4)]
     lea rdx, [rsp + 64 + (%3 * 4)]
@@ -41,7 +42,7 @@ _start:
     mov edx, 14
     syscall
 
-    ; alloco frame sullo stack (128 byte):
+    ; alloco sullo stack (128 byte) due matrici contigue da 64 bytes ciascuna(16 word uint32_t * 4 bytes):
     ;    [rsp + 0  .. rsp + 63]  -> state[16] (stato base ChaCha20: costanti, key, counter, nonce)
     ;    [rsp + 64 .. rsp + 127] -> work[16]  (matrice di lavoro per i 20 round e keystream)
     sub rsp, 128

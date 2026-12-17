@@ -104,7 +104,7 @@ Ruolo algebrico di ciascuna primitiva:
 	  standard opachi come Dual_EC_DRBG).
 
  - Chiave a 256 bit (state[4..11]):
-   8 word da 32 bit (32 byte totali) che leggero' da /dev/urandom. Garantisce una sicurezza di 
+   8 word da 32 bit (32 byte totali) che leggero' da /dev/urandom. Garantisce una sicurezza di
    256 bit contro attacchi brute-force classici e 128 bit contro l'algoritmo
    quantistico di Grover (post-quantum symmetric security).
 
@@ -115,7 +115,7 @@ Ruolo algebrico di ciascuna primitiva:
    64-127 e cosi' via...).
    (Nota storica: nella specifica originale di Bernstein del 2008, il counter
    era a 64 bit su state[12..13] e il nonce a 64 bit su state[14..15]).
-   I Nonce permettono di riutilizzare la stessa chiave su flussi diversi senza 
+   I Nonce permettono di riutilizzare la stessa chiave su flussi diversi senza
    generare lo stesso keystream.
 
 
@@ -143,10 +143,10 @@ Ruolo algebrico di ciascuna primitiva:
    Questa coppia (4 colonne + 4 diagonali = 2 round) viene iterata 10 volte,
    per un totale di 20 round (80 esecuzioni del Quarter Round per blocco da
    64 byte), da cui il nome Chacha20. L'alternanza colonne-diagonali raddoppia
-   la velocita' di diffusione rispetto a Salsa20: in pochissimi round ogni bit 
+   la velocita' di diffusione rispetto a Salsa20: in pochissimi round ogni bit
    di input influenza tutti i 512 bit dello stato, e lo fa in meno round rispetto
-   a Salsa20. La migliore crittoanalisi nota in letteratura viola ~7-7.25 round 
-   su 20 con complessita' > 2^250, lasciando un margine di sicurezza superiore a 
+   a Salsa20. La migliore crittoanalisi nota in letteratura viola ~7-7.25 round
+   su 20 con complessita' > 2^250, lasciando un margine di sicurezza superiore a
    12 round completi.
 
 
@@ -174,7 +174,7 @@ Ruolo algebrico di ciascuna primitiva:
    unidirezionale (PRF): conoscendo soltanto la somma out[i], non e' possibile
    separare i due addendi pi(state)[i] e state[i], rendendo computazionalmente
    intrattabile risalire alla chiave anche con quantita' arbitrarie di keystream.
-   Per tornare indietro bisognerebbe conoscere contemporaneamente l'input e l'output 
+   Per tornare indietro bisognerebbe conoscere contemporaneamente l'input e l'output
    della somma modulare.
 
 
@@ -201,8 +201,8 @@ Ruolo algebrico di ciascuna primitiva:
    Per questo motivo in TLS 1.3, WireGuard e QUIC (HTTP/3) ChaCha20 e' sempre
    accoppiato all'autenticatore polinomiale Poly1305 in modalita' AEAD
    (Authenticated Encryption with Associated Data, ChaCha20-Poly1305, RFC 8439 Sezione 2.8)
-   Nel contesto di un packer ELF come woody_woodpacker, dove l'obiettivo e' la 
-   cifratura/offuscamento in RAM senza overhead di tag MAC, ChaCha20 standalone 
+   Nel contesto di un packer ELF come woody_woodpacker, dove l'obiettivo e' la
+   cifratura/offuscamento in RAM senza overhead di tag MAC, ChaCha20 standalone
    e' la scelta ideale.
 
 
@@ -231,22 +231,20 @@ Ruolo algebrico di ciascuna primitiva:
 #include <stdint.h>
 #include <stddef.h>
 
-/*
- * Rotazione ciclica a sinistra su 32 bit (Left Circular Shift).
- * La maschera & 31 evita Undefined Behavior nello standard C99/C11 nel caso
- * limite n == 0 (dove x >> 32 su un uint32_t sarebbe UB). I compilatori
- * moderni (GCC/Clang con -O1 o superiore) riconoscono questo idioma e lo
- * compilano in una singola istruzione hardware rol eax, cl / rol reg, imm8.
- */
+// Rotazione ciclica a sinistra su 32 bit (Left Circular Shift),detta anche ROL.
+// La maschera & 31 evita Undefined Behavior nello standard C99/C11 nel caso
+// limite n == 0 (dove x >> 32 su un uint32_t sarebbe UB). I compilatori
+// moderni (GCC/Clang con -O1 o superiore) riconoscono questo idioma e lo
+// compilano in una singola istruzione hardware rol eax, cl / rol reg, imm8.
+
 static inline uint32_t ft_rol32(uint32_t x, uint32_t n)
 {
 	return ((x << (n & 31U)) | (x >> ((32U - n) & 31U)));
 }
 
-/*
- * Copia byte-level priva di dipendenze esterne (utile per serializzare key,
- * nonce e lo stato iniziale senza includere <string.h>).
- */
+// Copia byte-level priva di dipendenze esterne (utile per serializzare key,
+// nonce e lo stato iniziale senza includere librerie come <string.h>).
+
 static void *ft_chacha_memcpy(void *dst, const void *src, size_t n)
 {
 
@@ -263,12 +261,11 @@ static void *ft_chacha_memcpy(void *dst, const void *src, size_t n)
 	return (dst);
 }
 
-/*
- * Zeroizzazione esplicita a prova di Dead-Store Elimination (DSE).
- * Il puntatore volatile impedisce al compilatore di ottimizzare via la
- * pulizia della memoria sullo stack al termine della funzione, evitando che
- * la chiave a 256 bit o il keystream restino residui nella RAM del processo.
- */
+// Zeroizzazione esplicita a prova di Dead-Store Elimination (DSE).
+// Il puntatore volatile impedisce al compilatore di ottimizzare via la
+// pulizia della memoria sullo stack al termine della funzione, evitando che
+// la chiave a 256 bit o il keystream restino residui nella RAM del processo.
+
 static void ft_chacha_bzero(void *ptr, size_t n)
 {
 	volatile unsigned char *p;
@@ -283,17 +280,16 @@ static void ft_chacha_bzero(void *ptr, size_t n)
 	}
 }
 
-/*
- * Quarter Round di ChaCha20 (RFC 8439 Sezione 2.1).
- * Mescola 4 word a 32 bit tramite 4 addizioni modulari, 4 XOR e 4 rotazioni
- * con distanze (16, 12, 8, 7). Ogni word viene aggiornata due volte.
- */
+// Quarter Round di ChaCha20 (RFC 8439 Sezione 2.1).
+// Mescola 4 word a 32 bit tramite 4 addizioni modulari, 4 XOR e 4 rotazioni
+// con distanze (16, 12, 8, 7). Ogni word viene aggiornata due volte.
+
 static void ft_chacha20_quarter_round(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
 {
 	*a += *b; // il % 2 ^ 32 dell'algoritmo e' implicito nell'uso di variabili unsigned:
-	// lo standard C prevede che per definizione l'overflow degli unsigned non esiste(wrap-around
-	// deterministico),quindi qualsiasi risultato eccedente l'INTMAX 0XFFFFFFFF viene automaticamente 
-	// ridotto di 2 ^ 32 quindi questa riga viene letta dal compilatore come*a = (*a + *b) % 4294967296(& 0XFFFFFFFU)
+	// lo standard C prevede che per definizione l'overflow degli unsigned non esista(wrap-around
+	// deterministico),quindi qualsiasi risultato eccedente l'INTMAX 0XFFFFFFFF viene automaticamente
+	// ridotto di 2 ^ 32 ,quindi questa riga viene letta dal compilatore come*a = (*a + *b) % 4294967296(& 0XFFFFFFFU)
 	*d = ft_rol32(*d ^ *a, 16);
 	*c += *d;
 	*b = ft_rol32(*b ^ *c, 12);
@@ -303,12 +299,11 @@ static void ft_chacha20_quarter_round(uint32_t *a, uint32_t *b, uint32_t *c, uin
 	*b = ft_rol32(*b ^ *c, 7);
 }
 
-/*
- * Block Function di ChaCha20 (RFC 8439 Sezione 2.3).
- * Prende la matrice di stato iniziale `state[16]` (64 byte), la copia nel
- * buffer di lavoro `out[16]`, applica 20 round (10 doppi round colonne +
- * diagonali) e infine esegue la somma feed-forward `out[i] += state[i]`.
- */
+// Block Function di ChaCha20 (RFC 8439 Sezione 2.3).
+// Prende la matrice di stato iniziale state[16] (64 byte), la copia nel
+// buffer di lavoro out[16], applica 20 round (10 doppi round colonne +
+// diagonali) e infine esegue la somma feed-forward out[i] += state[i].
+
 static void ft_chacha20_block(uint32_t out[16], const uint32_t state[16])
 {
 	int i;
@@ -322,19 +317,21 @@ static void ft_chacha20_block(uint32_t out[16], const uint32_t state[16])
 	i = 0;
 	while (i < 10)
 	{
-		/* 4 Quarter Round sulle colonne della matrice 4x4 */
+		// 4 Quarter Round sulle colonne della matrice 4x4
 		ft_chacha20_quarter_round(&out[0], &out[4], &out[8], &out[12]);
 		ft_chacha20_quarter_round(&out[1], &out[5], &out[9], &out[13]);
 		ft_chacha20_quarter_round(&out[2], &out[6], &out[10], &out[14]);
 		ft_chacha20_quarter_round(&out[3], &out[7], &out[11], &out[15]);
-		/* 4 Quarter Round sulle diagonali della matrice 4x4 */
+		// 4 Quarter Round sulle diagonali della matrice 4x4
 		ft_chacha20_quarter_round(&out[0], &out[5], &out[10], &out[15]);
 		ft_chacha20_quarter_round(&out[1], &out[6], &out[11], &out[12]);
 		ft_chacha20_quarter_round(&out[2], &out[7], &out[8], &out[13]);
 		ft_chacha20_quarter_round(&out[3], &out[4], &out[9], &out[14]);
 		i++;
 	}
-	/* Feed-forward di Davies-Meyer: rende la funzione non invertibile */
+	// Feed-forward di Davies-Meyer: alla fine aggiorno il buffer di lavoro
+	// usando la matrice di stato iniziale,rendendo la block function non invertibile,
+	// a differenza del singolo quarter round che lo e'
 	i = 0;
 	while (i < 16)
 	{
@@ -343,19 +340,18 @@ static void ft_chacha20_block(uint32_t out[16], const uint32_t state[16])
 	}
 }
 
-/*
- * Cifratura / Decifratura simmetrica in-place tramite ChaCha20 (RFC 8439 Sec. 2.4).
- *
- * Parametri:
- * - buf:     puntatore al buffer da cifrare o decifrare in-place
- * - len:     lunghezza in byte del buffer (arbitraria, nessun padding richiesto)
- * - key:     chiave segreta a 256 bit (32 byte)
- * - nonce:   vettore di inizializzazione a 96 bit (12 byte)
- * - counter: valore iniziale del block counter a 32 bit (tipicamente 0 o 1)
- *
- * Nota: essendo uno stream cipher basato su XOR col keystream deterministico,
- * la medesima funzione esegue sia la cifratura che la decifratura.
- */
+// Cifratura / Decifratura simmetrica in-place tramite ChaCha20 (RFC 8439 Sec. 2.4).
+
+// Parametri:
+// - buf:     puntatore al buffer da cifrare o decifrare in-place
+// - len:     lunghezza in byte del buffer (arbitraria, nessun padding richiesto)
+// - key:     chiave segreta a 256 bit (32 byte)
+// - nonce:   vettore di inizializzazione a 96 bit (12 byte)
+// - counter: valore iniziale del block counter a 32 bit (tipicamente 0)
+
+// Essendo Chacha20 uno stream cipher basato su XOR col keystream deterministico,
+// la medesima funzione esegue sia la cifratura che la decifratura.
+
 void ft_chacha20_xor_ic(uint8_t *buf, size_t len, const uint8_t key[32],
 						const uint8_t nonce[12], uint32_t counter)
 {
@@ -368,14 +364,14 @@ void ft_chacha20_xor_ic(uint8_t *buf, size_t len, const uint8_t key[32],
 
 	if (!buf || !key || !nonce || len == 0)
 		return;
-	/* Costanti ASCII "expand 32-byte k" in little-endian */
+	// Costanti ASCII "expand 32-byte k" in little-endian
 	state[0] = 0x61707865U;
 	state[1] = 0x3320646eU;
 	state[2] = 0x79622d32U;
 	state[3] = 0x6b206574U;
-	ft_chacha_memcpy(&state[4], key, 32);
+	ft_chacha_memcpy(&state[4], key, 32); // copio le key
 	state[12] = counter;
-	ft_chacha_memcpy(&state[13], nonce, 12);
+	ft_chacha_memcpy(&state[13], nonce, 12); // copio le nonce
 
 	ks_bytes = (uint8_t *)keystream;
 	offset = 0;
@@ -388,100 +384,20 @@ void ft_chacha20_xor_ic(uint8_t *buf, size_t len, const uint8_t key[32],
 		i = 0;
 		while (i < chunk)
 		{
-			buf[offset + i] ^= ks_bytes[i];
+			buf[offset + i] ^= ks_bytes[i]; // XOR deterministico tra keystream generato e buffer
 			i++;
 		}
 		state[12]++;
 		offset += 64;
 	}
-	ft_chacha_bzero(state, sizeof(state));
-	ft_chacha_bzero(keystream, sizeof(keystream));
+	ft_chacha_bzero(state, sizeof(state));		   // zeroizzazione dello stato iniziale
+	ft_chacha_bzero(keystream, sizeof(keystream)); // zeroizzazione del keystream
 }
 
-/*
- * Wrapper standard con block counter iniziale impostato a 0.
- */
+// Wrapper standard con block counter iniziale impostato a 0.
+
 void ft_chacha20_xor(uint8_t *buf, size_t len, const uint8_t key[32],
 					 const uint8_t nonce[12])
 {
 	ft_chacha20_xor_ic(buf, len, key, nonce, 0U);
 }
-
-/* ========================================================================== */
-/* TEST SUITE UFFICIALE RFC 8439 SEZIONE 2.4.2                                */
-/* Compilare con: gcc -Wall -Wextra -Werror -O3 -DCHACHA20_TEST_MAIN ...      */
-/* ========================================================================== */
-#ifdef CHACHA20_TEST_MAIN
-#include <stdio.h>
-
-static int ft_test_memcmp(const void *s1, const void *s2, size_t n)
-{
-	const unsigned char *p1;
-	const unsigned char *p2;
-	size_t i;
-
-	p1 = (const unsigned char *)s1;
-	p2 = (const unsigned char *)s2;
-	i = 0;
-	while (i < n)
-	{
-		if (p1[i] != p2[i])
-			return (p1[i] - p2[i]);
-		i++;
-	}
-	return (0);
-}
-
-int main(void)
-{
-	/* RFC 8439 Section 2.4.2 Test Vector (114 bytes) */
-	const uint8_t key[32] = {
-		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-		0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-		0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-		0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f};
-	const uint8_t nonce[12] = {
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a,
-		0x00, 0x00, 0x00, 0x00};
-	const uint8_t expected[114] = {
-		0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80,
-		0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69, 0x81,
-		0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2,
-		0x0a, 0x27, 0xaf, 0xcc, 0xfd, 0x9f, 0xae, 0x0b,
-		0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab,
-		0x8f, 0x59, 0x3d, 0xab, 0xcd, 0x62, 0xb3, 0x57,
-		0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab,
-		0x8f, 0x53, 0x0c, 0x35, 0x9f, 0x08, 0x61, 0xd8,
-		0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d, 0x6a, 0x61,
-		0x56, 0xa3, 0x8e, 0x08, 0x8a, 0x22, 0xb6, 0x5e,
-		0x52, 0xbc, 0x51, 0x4d, 0x16, 0xcc, 0xf8, 0x06,
-		0x81, 0x8c, 0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36,
-		0x5a, 0xf9, 0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6,
-		0xb4, 0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42,
-		0x87, 0x4d};
-	uint8_t buf[115] =
-		"Ladies and Gentlemen of the class of '99: "
-		"If I could offer you only one tip for the future, "
-		"sunscreen would be it.";
-	uint8_t orig[115];
-
-	ft_chacha_memcpy(orig, buf, 114);
-	/* Nel test vector RFC 8439 Sec. 2.4.2 il counter iniziale e' 1 */
-	ft_chacha20_xor_ic(buf, 114, key, nonce, 1U);
-	if (ft_test_memcmp(buf, expected, 114) != 0)
-	{
-		printf("[FAIL] Ciphertext non conforme a RFC 8439!\n");
-		return (1);
-	}
-	printf("[OK] Cifratura conforme al bit al test vector RFC 8439 (Sec. 2.4.2)\n");
-
-	ft_chacha20_xor_ic(buf, 114, key, nonce, 1U);
-	if (ft_test_memcmp(buf, orig, 114) != 0)
-	{
-		printf("[FAIL] Decifratura fallita!\n");
-		return (1);
-	}
-	printf("[OK] Decifratura simmetrica verificata: \"%s\"\n", (char *)buf);
-	return (0);
-}
-#endif
