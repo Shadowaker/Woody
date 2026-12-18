@@ -1,12 +1,11 @@
 bits 64 ; assemblero' con nasm -f bin(flat binary),e in questo caso nasm parte di default in modalita' 16 bit
         ; e' quindi necessario specificare la dimensione dei registri della cpu esplicitamente
 
-; macro di appoggio per invocare la routine quarter_round sui 4 indici (0..15)
-; della matrice di lavoro work[16] allocata sullo stack a partire da [rsp + 64]
-; viene espansa testualmente da NASM prima di generare il codice macchina (esattamente come #define in C), sostituendo %1, %2, %3, %4 con i 4 
-; argomenti passati e valutando (%1 * 4) a compile-time come costante immediata dentro lo spiazzamento dell'istruzione lea
+; macro di appoggio per invocare la routine quarter_round sui 4 indici (0..15) della matrice di lavoro work[16] allocata sullo stack a partire da [rsp + 64]
+; viene espansa testualmente da NASM prima di generare il codice macchina (come #define in C), sostituendo %1, %2, %3, %4 con i 4 argomenti passati e 
+; valutando (%1 * 4) a compile-time come costante immediata dentro lo spiazzamento dell'istruzione lea
 ; nei primi 64 byte ([rsp + 0 .. rsp + 63]) tengo la copia intatta di state[16] necessaria sia per il feed-forward finale sia per cifrare/decifrare i blocchi successivi
-%macro DO_QR 4 ; il 4 segnala al preprocessore testuale integrato in nasm che la macro accetta 4 argomenti posizionali
+%macro DO_QR 4 ; il 4 segnala al preprocessore testuale integrato in nasm che la macro accetta 4 argomenti posizionali, che saranno le 4 word argomento della funzione di quarter round
     lea rdi, [rsp + 64 + (%1 * 4)]
     lea rsi, [rsp + 64 + (%2 * 4)]
     lea rdx, [rsp + 64 + (%3 * 4)]
@@ -16,7 +15,7 @@ bits 64 ; assemblero' con nasm -f bin(flat binary),e in questo caso nasm parte d
 
 _start:
     ; salvo TUTTI i registri(callee e caller saved),compresi rcx e r11 che verranno sporcati dalla syscall,
-    ; per lasciare lo stato della CPU identico a quello atteso dal _start originale (es. rdx = rtld_fini)
+    ; per lasciare lo stato della CPU identico a quello atteso dallo _start originale (es. rdx = rtld_fini)
     push rax  ; salvo rax per prima,cosi restera' in fondo allo stack nel frame salvato per lo scambio finale con xchg
     push rbx
     push rcx
@@ -35,42 +34,57 @@ _start:
     pushfq    ; salva sullo stack lo stato dei registri RFLAGS
 
     ; stampo "....WOODY....\n" su stdout (syscall write = 1)
-    mov eax, 1  ; scrivere mov eax, 1 produce esattamente rax = 0x0000000000000001, ma risparmia il byte di prefisso REX.W (0x48) richiesto da mov rax, 1, 
-    ; riducendo la dimensione finale dello stub iniettato nel codecave.
-    mov edi, 1
-    lea rsi, [rel msg]
-    mov edx, 14
+    mov eax, 1  ; scrivere mov eax, 1 produce esattamente rax = 0x0000000000000001, ma risparmia il byte di prefisso REX.W (0x48) richiesto da mov rax, 1
+    ; riducendo la dimensione finale dello stub iniettato nel codecave
+    mov edi, 1  ; carico stdout come primo argomento
+    lea rsi, [rel msg] ; copio l'indirizzo della label contenente il messaggio da stampare,secondo argomento di write
+    mov edx, 14        ; lunghezza in bytes della stringa da stampare
     syscall
 
-    ; alloco sullo stack (128 byte) due matrici contigue da 64 bytes ciascuna(16 word uint32_t * 4 bytes):
+    ; alloco sullo stack (128 byte) lo spazio per due matrici contigue da 64 bytes ciascuna(16 word uint32_t * 4 bytes):
     ;    [rsp + 0  .. rsp + 63]  -> state[16] (stato base ChaCha20: costanti, key, counter, nonce)
     ;    [rsp + 64 .. rsp + 127] -> work[16]  (matrice di lavoro per i 20 round e keystream)
     sub rsp, 128
     cld                     ; garantisce direzione in avanti (DF = 0) per rep movsd/stosd
 
-    ; word 0..3: costanti ASCII "expand 32-byte k" in little-endian
+    ; alloco in stack le word 0..3 : costanti ASCII "expand 32-byte k" in little-endian
+    ; nonostante word sia nelle specifiche RFC di chacha20 un unsigned int 32 bit, in NASM un uint32_t corrisponde 
+    ; ad una dword: c'e' dunque una collisione terminologica tra l'architettura x86,che ha congelato la parola word 
+    ; a 16 bit nel 1978, e il suo uso comune in ambito crittografico e su altre architetture cpu come intero a 32 bit 
+
     mov dword [rsp + 0],  0x61707865    ; "expa"
     mov dword [rsp + 4],  0x3320646e    ; "nd 3"
     mov dword [rsp + 8],  0x79622d32    ; "2-by"
     mov dword [rsp + 12], 0x6b206574    ; "te k"
 
     ; word 4..11: copia dei 32 byte (8 dword) della chiave patchata dal packer in [rel key]
-    lea rsi, [rel key]
-    lea rdi, [rsp + 16]
-    mov ecx, 8
-    rep movsd
+    lea rsi, [rel key]    ; copio in rsi l'indirizzo della key RIP-relative
+    lea rdi, [rsp + 16]   ; copio in rdi l'indirizzo dello stack frame in cui copiare le 8 word della chiave
+    mov ecx, 8            ; numero di iterazioni per rep, inoltre azzera anche i 32 bit alti di rcx, risparmiando 2 bytes di opcode
+    rep movsd             ; move string doubleword, sposta dword dal source index rsi al destination index rdi e avanza entrambi i registri di 4
+    ; inoltre decrementa ad ogni iterazione il counter register rcx di 1
 
     ; word 12..15: block counter = 0 e nonce[3] = {0, 0, 0} (identici al packer C)
-    xor eax, eax
+    xor eax, eax            ; resetto rax e lo uso per copiare 0 nelle 4 word di interesse
     mov [rsp + 48], eax     ; counter = 0
     mov [rsp + 52], eax     ; nonce[0] = 0
     mov [rsp + 56], eax     ; nonce[1] = 0
     mov [rsp + 60], eax     ; nonce[2] = 0
 
+    ; quando il kernel avvia il binario modificato woody, lo stub iniettato non sa a quale vaddr reale e' finito il codice cifrato(con PIE + ASLR cambia ad ogni esecuzione)
+    ; ma conosce con certezza l'offset del codice cifrato rispetto all'inizio dello stub perche' la distanza(crypt delta = crypt_vaddr - stub_vaddr) tra i due resta costante
+    ; (base + stub_vaddr) + (crypt_vaddr - stub_vaddr) = base + crypt_vaddr
+    ; base e' il vaddr assoluto di partenza in ram a cui il kernel carica l'eseguibile woody modificato al lancio,scelto casualmente da ASLR
+    ; stub_vaddr e' l'offset relativo del punto di iniezione dello stub calcolato rispetto al base
     ; calcolo ASLR-safe dell'indirizzo base del segmento cifrato in RAM
-    lea r14, [rel _start]               ; indirizzo reale a runtime di stub_vaddr
+    lea r14, [rel _start]               ; r14 = base + stub_vaddr (indirizzo reale a runtime di _start, via [rip + disp32])
     mov rax, 0xBBBBBBBBBBBBBBBB         ; placeholder patchato con crypt_delta (int64_t)
+
     add r14, rax                        ; r14 = base + crypt_vaddr (puntatore al buffer cifrato)
+    ; poiché crypt_delta è negativo (il codice cifrato sta prima dello stub), sommarlo fa arretrare r14 esattamente all'inizio del buffer cifrato in RAM
+    ; perché non fare direttamente add r14, 0xBBBB...? Perché in x86-64 l'istruzione add r64, imm64 non esiste: add accetta al massimo un immediato a 32 bit esteso con segno (±2 GiB)
+    ; l'unica famiglia di istruzioni che può caricare un immediato pieno a 64 bit è mov r64, imm64 (movabs). Usare rax come registro di appoggio garantisce sia il supporto a qualsiasi int64_t sia 
+    ; la presenza di un blocco contiguo di esattamente 8 byte BB nel flat binary.
     mov r15, 0xCCCCCCCCCCCCCCCC         ; placeholder patchato con crypt_len (uint64_t)
 
     test r15, r15                       ; se crypt_len == 0, salto direttamente alla pulizia
@@ -78,7 +92,7 @@ _start:
 
 
     .block_loop:
-    ; Copia state[0..15] -> work[0..15]
+    ; copia state[0..15] -> work[0..15]
     mov rsi, rsp
     lea rdi, [rsp + 64]
     mov ecx, 16
@@ -86,13 +100,15 @@ _start:
 
     ; 20 round = 10 iterazioni di doppio round (4 colonne + 4 diagonali)
     mov rbp, 10
+
 .round_loop:
-    ; Column rounds
+    ; round colonne
     DO_QR 0, 4, 8,  12
     DO_QR 1, 5, 9,  13
     DO_QR 2, 6, 10, 14
     DO_QR 3, 7, 11, 15
-    ; Diagonal rounds
+    
+    ; round diagonali
     DO_QR 0, 5, 10, 15
     DO_QR 1, 6, 11, 12
     DO_QR 2, 7, 8,  13
@@ -101,9 +117,9 @@ _start:
     dec rbp
     jnz .round_loop
 
-    ; ceed-forward: work[i] += state[i] (mod 2^32) per i = 0..15
-    xor ecx, ecx
-.add_state:
+    xor ecx, ecx ; azzero rcx per farlo ripartire da 0 nel ciclo feed-forward successivo
+
+.add_state:  ; feed forward work[i] += state[i] (mod 2^32) per i = 0..15
     mov eax, [rsp + rcx*4] ; indirizzamento SIB (Scale-Index-Base): [rsp + 64 + rcx*4]
     ; l'architettura x86-64 codifica in hardware un byte SIB direttamente dentro l'istruzione di accesso alla memoria che calcola Indirizzo effettivo = Base + (Index * Scale) + Displacement
     ; Base :registro base(rsp)   Index: registro indice (rcx)   Scale: fattore di scala hardware fisso (1, 2, 4 o 8, corrispondente a uint8_t, uint16_t, uint32_t, uint64_t)      Displacement: offset costante a 8 o 32 bit (64),
@@ -123,6 +139,7 @@ _start:
 
     ; XOR in-place tra il keystream serializzato in [rsp + 64] e la RAM cifrata in [r14]
     xor edx, edx
+
 .xor_loop:
     mov al, [rsp + 64 + rdx]
     xor [r14 + rdx], al
