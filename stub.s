@@ -2,7 +2,7 @@ bits 64 ; assemblero' con nasm -f bin(flat binary),e in questo caso nasm parte d
         ; e' quindi necessario specificare la dimensione dei registri della cpu esplicitamente
 
 ; macro di appoggio per invocare la routine quarter_round sui 4 indici (0..15) della matrice di lavoro work[16] allocata sullo stack a partire da [rsp + 64]
-; viene espansa testualmente da NASM prima di generare il codice macchina (come #define in C), sostituendo %1, %2, %3, %4 con i 4 argomenti passati e 
+; viene espansa testualmente da NASM prima di generare il codice macchina (come #define in C), sostituendo %1, %2, %3, %4 con i 4 argomenti posizionali passati e 
 ; valutando (%1 * 4) a compile-time come costante immediata dentro lo spiazzamento dell'istruzione lea
 ; nei primi 64 byte ([rsp + 0 .. rsp + 63]) tengo la copia intatta di state[16] necessaria sia per il feed-forward finale sia per cifrare/decifrare i blocchi successivi
 %macro DO_QR 4 ; il 4 segnala al preprocessore testuale integrato in nasm che la macro accetta 4 argomenti posizionali, che saranno le 4 word argomento della funzione di quarter round
@@ -14,7 +14,7 @@ bits 64 ; assemblero' con nasm -f bin(flat binary),e in questo caso nasm parte d
 %endmacro
 
 _start:
-    ; salvo TUTTI i registri(callee e caller saved),compresi rcx e r11 che verranno sporcati dalla syscall,
+    ; salvo TUTTI i registri(callee e caller saved),compresi rcx e r11 che verranno sporcati dalla syscall write,
     ; per lasciare lo stato della CPU identico a quello atteso dallo _start originale (es. rdx = rtld_fini)
     push rax  ; salvo rax per prima,cosi restera' in fondo allo stack nel frame salvato per lo scambio finale con xchg
     push rbx
@@ -34,7 +34,7 @@ _start:
     pushfq    ; salva sullo stack lo stato dei registri RFLAGS
 
     ; stampo "....WOODY....\n" su stdout (syscall write = 1)
-    mov eax, 1  ; scrivere mov eax, 1 produce esattamente rax = 0x0000000000000001, ma risparmia il byte di prefisso REX.W (0x48) richiesto da mov rax, 1
+    mov eax, 1  ; scrivere mov eax, 1 produce esattamente rax = 0x00...01, ma risparmia il byte di prefisso REX.W (0x48) richiesto da mov rax, 1
     ; riducendo la dimensione finale dello stub iniettato nel codecave
     mov edi, 1  ; carico stdout come primo argomento
     lea rsi, [rel msg] ; copio l'indirizzo della label contenente il messaggio da stampare,secondo argomento di write
@@ -77,8 +77,9 @@ _start:
     ; base e' il vaddr assoluto di partenza in ram a cui il kernel carica l'eseguibile woody modificato al lancio,scelto casualmente da ASLR
     ; stub_vaddr e' l'offset relativo del punto di iniezione dello stub calcolato rispetto al base
     ; calcolo ASLR-safe dell'indirizzo base del segmento cifrato in RAM
-    lea r14, [rel _start]               ; r14 = base + stub_vaddr (indirizzo reale a runtime di _start, via [rip + disp32])
-    mov rax, 0xBBBBBBBBBBBBBBBB         ; placeholder patchato con crypt_delta (int64_t)
+    lea r14, [rel _start]               ; r14 = base(cioe' il vaddr assoluto assegnato da ASLR al nuovo eseguibile) + stub_vaddr (cioe' l'offset di iniezione dello stub)
+    ; questa somma corrisponde esattamente a quello che in realta' e' l'entry point del nuovo eseguibile woody modificato
+    mov rax, 0xBBBBBBBBBBBBBBBB         ; placeholder patchato con crypt_delta (int64_t),cioe' la differenza tra crypt_vaddr e stub_vaddr
 
     add r14, rax                        ; r14 = base + crypt_vaddr (puntatore al buffer cifrato)
     ; poiché crypt_delta è negativo (il codice cifrato sta prima dello stub), sommarlo fa arretrare r14 esattamente all'inizio del buffer cifrato in RAM
@@ -122,44 +123,48 @@ _start:
 .add_state:  ; feed forward work[i] += state[i] (mod 2^32) per i = 0..15
     mov eax, [rsp + rcx*4] ; indirizzamento SIB (Scale-Index-Base): [rsp + 64 + rcx*4]
     ; l'architettura x86-64 codifica in hardware un byte SIB direttamente dentro l'istruzione di accesso alla memoria che calcola Indirizzo effettivo = Base + (Index * Scale) + Displacement
-    ; Base :registro base(rsp)   Index: registro indice (rcx)   Scale: fattore di scala hardware fisso (1, 2, 4 o 8, corrispondente a uint8_t, uint16_t, uint32_t, uint64_t)      Displacement: offset costante a 8 o 32 bit (64),
-    ; permette di indicizzare un array di uint32_t sullo stack (work[rcx]) senza istruzioni extra di moltiplicazione o shift.
+    ; Base :registro base(rsp)   Index: registro indice (rcx)   Scale: fattore di scala hardware fisso (1, 2, 4 o 8, corrispondente a uint8_t, uint16_t, uint32_t, uint64_t)  Displacement: offset costante a 8 o 32 bit (64)
+    ; permette di indicizzare un array di uint32_t sullo stack (work[rcx]) senza istruzioni extra di moltiplicazione o shift
     add [rsp + 64 + rcx*4], eax
     inc ecx
     cmp ecx, 16
     jl .add_state
 
+    ; chacha20 produce blocchi keystream di 64 byte alla volta,mentre r15 contiene il numero di byte che rimangono da decifrare
+    ; non e' detto che questo numero sia un esatto multiplo di 64, devo dunque assicurarmi di stabilire quanti bytes devo decifrare ad ogni iterazione
     ; calcolo branchless dei byte da processare in questo blocco: rcx = min(64, r15)
-    ; cmovb (Conditional Move if Below): Copia r15 in rcx solo se il Carry Flag CF = 1 (ovvero r15 < 64 nel confronto unsigned imposto da cmp).
+    ; cmovb (Conditional Move if Below): copia r15 in rcx solo se il Carry Flag CF = 1 (ovvero r15 < 64 nel confronto unsigned imposto da cmp)
     ; calcola min(64, r15) senza istruzioni di salto (jb), evitando qualsiasi branch misprediction nella pipeline della CPU 
     ; per confronti signed si usa cmovl — Less — che controlla SF != OF; per unsigned si usa sempre cmovb — Below
-    mov rcx, 64
-    cmp r15, 64
-    cmovb rcx, r15
+    mov rcx, 64              ; assumo che il blocco sia di 64 byte
+    cmp r15, 64              ; comparo il blocco da processare con 64 unsigned
+    cmovb rcx, r15           ; se r15 < 64, allora il CF == 1 e sovrascrive rcx con r15
+    ; in caso contrario, cioe' r15 >= 64,non fa niente e rcx resta 64
+    xor edx, edx             ; resetto rdx che mi servira' come indice per lo xor loop
 
-    ; XOR in-place tra il keystream serializzato in [rsp + 64] e la RAM cifrata in [r14]
-    xor edx, edx
+.xor_loop: ; XOR in-place tra il keystream serializzato in [rsp + 64] e la RAM cifrata in [r14]
+    mov al, [rsp + 64 + rdx]            ; legge il byte di keystream all'indice rdx e lo sposta in rax
+    xor [r14 + rdx], al                 ; xor in place tra keystream e buffer cifrato
+    inc rdx                             ; incremento indice byte keystream
+    cmp rdx, rcx                        ; confronto indice con rcx,che contiene min(64,r15),cioe' la dimensione del prossimo blocco da cifrare
+    jl .xor_loop                        ; itero fino a xorare l'intero blocco
 
-.xor_loop:
-    mov al, [rsp + 64 + rdx]
-    xor [r14 + rdx], al
-    inc rdx
-    cmp rdx, rcx
-    jl .xor_loop
-
-    add r14, rcx                        ; avanza puntatore RAM
-    sub r15, rcx                        ; decrementa byte rimanenti
+    add r14, rcx                        ; r14 non si e' mai mosso,ma lo ho percorso con l'indice rdx
+    ; terminato il blocco,devo avanzare il puntatore al buffer per passare al successivo blocco
+    ; tanto sono certo che rcx varra' 64 per tutti i blocchi pieni,tranne eventualmente l'ultimo
+    sub r15, rcx                        ; decremento il contatore globale dei byte xorati
     inc dword [rsp + 48]                ; incrementa il block counter a 32 bit
-    test r15, r15
+    test r15, r15                       ; itero finche' non ho esaurito il buffer
     jnz .block_loop
 
 .cleanup:
-    ; Zeroizzazione (memory scrubbing) dello stack frame prima di rilasciarlo,
+    ; zeroizzazione (memory scrubbing) dello stack frame prima di rilasciarlo,
     ; per non lasciare chiave o keystream residui in RAM
-    mov rdi, rsp
-    xor eax, eax
-    mov ecx, 32                         ; 32 dword = 128 byte
-    rep stosd
+    mov rdi, rsp              ; rdi = indirizzo di partenza di state[0]
+    xor eax, eax              ; valore da sovrascrivere,cioe' zero
+    mov ecx, 32               ; quante volte scrivere 0, 32 dword = 128 byte
+    rep stosd     ; repeat stos(Store String),stos scrive un valore da rax a rdi e sposta il puntatore in avanti, d per double word
+    ; cioe' lavora a blocchi di 32 bit alla volta, ripetuti finche' il contatore rcx non arriva a 0
     add rsp, 128
 
 
