@@ -1,1 +1,1 @@
-alias ls='sl -la'
+
