@@ -746,3 +746,98 @@ In alternativa, su glibc/BSD esiste `explicit_bzero(key, sizeof(key))`, oppure l
 2. **Permessi di Lettura e Failure Handling**: non bisogna mai ignorare il valore di ritorno di `open("/dev/urandom", O_RDONLY)` o di `read()`: in ambienti sandboxed, container minimali privi di `/dev` montato o processi con limite `ulimit -n` esaurito (`EMFILE`), `open()` restituisce `-1`. Continuare l'esecuzione con un buffer `key` non inizializzato cifrerebbe il binario con dati spazzatura dello stack (o zeri), compromettendo la segretezza della chiave.
 
 3. **Sicurezza rispetto a `fork()`**: a differenza dei PRNG mantenuti in user-space (come OpenSSL `RAND_bytes` prima della protezione `pthread_atfork`), in cui un `fork()` duplica lo stato interno nello spazio indirizzi del figlio generando identiche sequenze casuali in padre e figlio, ogni `read()` su `/dev/urandom` entra nel kernel dove l'algoritmo *Fast-Key-Erasure* ruota istantaneamente la chiave K_t --> K_{t+1}, rendendo matematicamente impossibile che due processi ricevano la stessa chiave.
+
+
+
+Sono tre concetti molto più semplici di quanto sembrino: li smonto uno per uno con numeri e byte veri presi direttamente dal tuo `stub.s`.
+
+---
+
+### 1. PIE vs ASLR
+
+Uno è una **caratteristica del file**, l'altro è una **caratteristica del kernel**.
+
+* **PIE** (*Position-Independent Executable*): riguarda il **file compilato** (flag `-fPIE -pie`, tipo ELF `ET_DYN`). Vuol dire che dentro il binario non ci sono indirizzi fissi inchiodati ("salta a `0x401234`"), ma solo riferimenti relativi (`[rip + offset]`) o rilocazioni. In pratica: *"questo programma funziona ovunque lo appoggi in RAM"*.
+* **ASLR** (*Address Space Layout Randomization*): riguarda il **kernel Linux** mentre lancia il programma. È il dado che sceglie un indirizzo `base` **casuale** per stack, heap, librerie condivise e — *solo se il binario è PIE* — anche per l'eseguibile principale.
+
+Ecco perché non sono sinonimi: esistono tutte e 4 le combinazioni.
+
+| Eseguibile | ASLR del kernel | Dove parte in RAM (`base`) |
+| --- | --- | --- |
+| **PIE (`ET_DYN`)** | **Attivo** (default Linux) | Casuale a ogni avvio (es. `0x55a8f1...`, poi `0x55cf20...`) |
+| **PIE (`ET_DYN`)** | **Spento** (es. in `gdb` o con `setarch -R`) | Fisso ma **non zero** (su Linux x86-64: tipicamente `0x555555554000`) |
+| **non-PIE (`ET_EXEC`)** | **Attivo** | Sempre fisso al `p_vaddr` del file (`base = 0`, es. `0x400000`); cambiano solo stack/heap/librerie |
+| **non-PIE (`ET_EXEC`)** | **Spento** | Tutto fisso (`base = 0`) |
+
+Anche la parola **"statico"** è un'altra cosa ancora: significa solo che la `libc` è copiata dentro il file invece di essere caricata da `ld.so`. Un binario statico può essere non-PIE (`-static` → `ET_EXEC`, `base = 0`) oppure PIE (`-static-pie` → `ET_DYN`, `base` casuale con ASLR). Per lo stub, l'unica distinzione che conta per il valore di `base` è **`ET_EXEC` (`base = 0`) vs `ET_DYN` (`base != 0`)**.
+
+---
+
+### 2. `displacement`, `disp8` e `mod` (come funziona un accesso in memoria x86-64)
+
+Nelle tue istruzioni tra parentesi quadre la CPU calcola sempre questa formula:
+
+$$\text{indirizzo} = \text{Base} + (\text{Index} \times \text{Scale}) + \mathbf{\text{Displacement}}$$
+
+* **`displacement`**: è semplicemente il **numero fisso** che sommi tra le quadre (`+ 64`, `+ 48`, `- 16`). Non c'è niente di astratto: in `[rsp + 64 + rcx*4]` il displacement è **`64`** (`0x40`).
+* **`disp8` / `disp32`**: è **quanti byte occupa quel numero costante** nel codice macchina.
+* Se entra in 1 byte con segno (`-128 .. +127`, come `64`), viene scritto in 1 byte → **`disp8`**.
+* Se è più grande (es. `1000`), viene scritto in 4 byte → **`disp32`**.
+
+
+* **`ModR/M`** e **`mod`**: subito dopo il byte dell'opcode, la CPU legge un byte chiamato `ModR/M`, diviso in tre pezzetti di bit: `[mod : 2 bit] [reg : 3 bit] [r/m : 3 bit]`. I 2 bit di **`mod`** dicono solo se e quanto `displacement` segue alla fine dell'istruzione:
+
+| Valore dei bit `mod` | Significato |
+| --- | --- |
+| **`00`** | Nessun `displacement` (salvo casi speciali per `rbp`/`r13` o indirizzamento `rip`-relative) |
+| **`01`** | Segue **`disp8`** (1 byte esteso con segno) |
+| **`10`** | Segue **`disp32`** (4 byte esteso con segno) |
+| **`11`** | Non c'è nessuna parentesi quadra: gli operandi sono due registri (es. `add eax, ebx`) |
+
+Guardando i byte esatti prodotti da NASM sulle due righe del tuo `.add_state`:
+
+```text
+mov eax, [rsp + rcx*4]        ->  8B  04  8C          (3 byte)
+add [rsp + 64 + rcx*4], eax   ->  01  44  8C  40      (4 byte)
+
+```
+
+| Byte | `mov eax, [rsp + rcx*4]` | `add [rsp + 64 + rcx*4], eax` |
+| --- | --- | --- |
+| **1° (Opcode)** | `8B` = `mov r32, [mem]` | `01` = `add [mem], r32` |
+| **2° (`ModR/M`)** | `04` = `00 000 100` → **`mod=00`** (nessun disp), `reg=eax`, `r/m=100` ("leggi il byte SIB") | `44` = `01 000 100` → **`mod=01`** (segue `disp8`), `reg=eax`, `r/m=100` ("leggi il byte SIB") |
+| **3° (`SIB`)** | `8C` = `10 001 100` → `scale=4`, `index=rcx`, `base=rsp` | `8C` = `10 001 100` → `scale=4`, `index=rcx`, `base=rsp` |
+| **4° (`disp8`)** | *(assente)* | `40` = **`64`** in esadecimale |
+
+*(Il codice `r/m = 100` in binario non indica `rsp` direttamente: in x86 funge da bandierina che dice "c'è un byte SIB subito dopo". È il motivo per cui qualsiasi accesso tramite `rsp` porta sempre con sé il byte SIB).*
+
+---
+
+### 3. `REX.W`
+
+Anche quando scrivi `bits 64`, su x86-64 la dimensione **predefinita** degli operandi resta **32 bit** (`eax`, `ecx`, ecc.), per retrocompatibilità col vecchio x86.
+
+Quando AMD ha esteso l'architettura a 64 bit (aggiungendo anche i registri `r8`–`r15`), ha dovuto trovare un modo per segnalare *"qui lavora a 64 bit"* o *"qui usa `r8`–`r15`"* senza buttare via tutti i vecchi opcode. Ha preso i byte da **`0x40` a `0x4F`** e li ha usati come byte di prefisso opzionale chiamato **`REX`** (*Register EXtension*), messo **prima** dell'opcode vero e proprio:
+
+```text
+Byte REX:  0 1 0 0  |  W  |  R  |  X  |  B
+           (fisso)    bit3  bit2  bit1  bit0
+
+```
+
+* **`W`** (*Wide*, peso `8`): **`1` = usa operandi a 64 bit** (`rax`, `rcx`, `r14`...); `0` = lascia il default a 32 bit (`eax`, `ecx`).
+* **`R`, `X`, `B`**: ciascuno è il **4° bit extra** che permette ai campi da 3 bit (`reg`, `index`, `base`/`r/m`) di arrivare fino a `r8`–`r15` invece di fermarsi ai primi 8 registri (`0..7`).
+
+Quando il prefisso `REX` ha il bit `W = 1`, nei manuali Intel/AMD e negli assemblatori viene chiamato **`REX.W`** — e il caso più comune è il byte **`0x48`** (`0100 1000`).
+
+Esempi diretti dal tuo stub:
+
+| Istruzione | Byte macchina | Dimensione | Cosa fa il prefisso `REX` |
+| --- | --- | --- | --- |
+| `xor ecx, ecx` | `31 C9` | **2 B** | Nessuno (default 32 bit, ma azzera gratis anche i 32 bit alti di `rcx`) |
+| `xor rcx, rcx` | **`48`** `31 C9` | **3 B** | `0x48` (`REX.W`): forza 64 bit, 1 byte sprecato |
+| `mov eax, 1` | `B8 01 00 00 00` | **5 B** | Nessuno (stesso risultato di `rax = 1`) |
+| `mov rax, strict dword 1` | **`48`** `C7 C0 01 00 00 00` | **7 B** | `0x48` (`REX.W`) + opcode diverso (`C7`), 2 byte in più |
+| `add r14, rcx` | **`49`** `01 CE` | **3 B** | `0x49` (`0100 1001`) = **`W=1`** (64 bit) + **`B=1`** (perché `r14` è oltre i primi 8 registri) |
+
+In breve: `REX.W` è solo il byte **`0x48`** (o `0x49`–`0x4F` se tocchi anche `r8`–`r15`) attaccato davanti all'istruzione per dire alla CPU *"non usare i soliti 32 bit, usa 64 bit"*. Quando usi la forma a 32 bit su registri classici (`eax`, `ecx`, `edx`, `ebp`, `edi`), quel byte sparisce.
