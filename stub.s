@@ -135,11 +135,12 @@ _start:
 
 .add_state:  ; feed forward work[i] += state[i] (mod 2^32) per i = 0..15
     mov eax, [rsp + rcx*4]
-    ; l'architettura x86-64 codifica in hardware un byte SIB direttamente dentro l'istruzione di accesso alla memoria che calcola Indirizzo 
+    ; l'architettura x86-64 codifica in hardware un byte SIB direttamente dentro l'istruzione di accesso alla memoria che calcola l'Indirizzo 
     ; effettivo = Base + (Index * Scale) + Displacement
     ; Base : registro base(rsp)   Index: registro indice (rcx)   Scale: fattore di scala hardware fisso (1, 2, 4 o 8, corrispondente a uint8_t,
     ; uint16_t, uint32_t, uint64_t)  Displacement: offset costante a 8 o 32 bit (64)
     ; permette di indicizzare un array di uint32_t sullo stack (work[rcx]) senza istruzioni extra di moltiplicazione o shift
+    ; focus su SIB a fondo pagina
     add [rsp + 64 + rcx*4], eax  ; indirizzamento SIB (Scale-Index-Base): [rsp + 64 + rcx*4]
     inc ecx
     cmp ecx, 16
@@ -279,7 +280,9 @@ msg: db "....WOODY....", 10
 ; quando nel packer impostero' come nuovo OEP il vaddr dello stub,la cpu iniziera' a eseguire direttamente lo stub iniettato dal primo bytes
 ; se trovasse li' la label msg,non sapendo che deve interpretarla come caratteri ASCII di una stringa,proverebbe a passarli al frontend
 ; del decoder della cpu come opcodes,cioe' istruzioni,mandando tutto in SIGSEGV. Mettendo la label dopo ret invece,l'esecuzione partira' 
-; dal byte 0 dello stub e proseguira' fino a ret,per poi saltare all'OEP originale. L'instruction pointer non puntera' mai ai bytes della label,che verranno 
-; letti unicamente come dati tramite lo mnemonico lea
+; dal byte 0 dello stub e proseguira' fino a ret, per poi saltare all'OEP originale. L'instruction pointer non puntera' mai ai bytes della label,
+; che verranno letti unicamente come dati tramite lo mnemonico lea
 
 key: times 32 db 0xDD                   ; slot da 32 byte patchato a packing-time con la key
+
+
